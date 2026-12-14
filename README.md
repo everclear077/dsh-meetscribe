@@ -36,7 +36,7 @@
 
 ### 纪要模型可独立选择
 
-- “识别设置 → 纪要生成模型”直接读取 DSH 对话模型选择器使用的 `sessionController.modelCatalog()` 目录，保持相同的 Provider 分组、账号/官方 Provider 优先顺序、组内模型顺序及实际支持的推理强度，不维护另一份硬编码或自行枚举的模型清单。
+- “识别设置 → 纪要生成模型”直接读取 DSH 对话模型选择器使用的模型目录。Harness 0.3 为 `modelController.catalog()`（浏览器侧 `remote.models.catalog()`），0.2.2 仍回退到 `sessionController.modelCatalog()`。两组接口保持相同的 Provider 分组、账号/官方 Provider 优先顺序、组内模型顺序及实际支持的推理强度，不维护另一份硬编码或自行枚举的模型清单。
 - 默认“跟随 DSH 当前模型”；固定具体 Provider/Model 只影响之后新创建的 Word 纪要任务，不修改 DSH 对话默认模型，也不改变正在运行的任务。
 - 插件只持久化 Provider 路由、模型 ID 和可选推理强度，不读取或保存 API Key、OAuth 信息或 Provider 配置。
 - 默认无响应超时为 **5 分钟**，可调整为 1–30 分钟。它只计算连续没有任何流事件的等待时间；收到思考、正文或其他事件就重新计时，不再用固定 **120 秒总时限**中止仍在生成的长任务。
@@ -86,8 +86,8 @@
 ## 环境要求
 
 - Windows 10/11 x64（当前主要验证平台）
-- DeepSeek Harness Desktop；已在 **0.2.2-rc.5** 实测
-- Node.js **22+**（从源码构建时；transcribe.cpp 的最低要求）
+- DeepSeek Harness Desktop **0.2.2-rc.5** 至 **0.3.0-rc.2**（`engines.dsh`：`>=0.2.2-rc.5 <0.4.0-0`）
+- 在 Harness 0.3 中运行时，宿主要求 Node.js **24.22.3+** 或 **26.13.1+**，客户端为 React 19。从源码构建本插件仍可使用 Node.js **22+**（transcribe.cpp 的最低要求）
 - 首次下载模型时需要联网；启用说话人区分时，三类模型合计约 **325 MB**
 - 生成纪要需要 Harness 中可用的模型服务
 
@@ -162,7 +162,7 @@ dsh plugin --profile desktop add .
 
 ```powershell
 npm ci
-npm run verify       # TypeScript + 60 项单元测试
+npm run verify       # TypeScript + 61 项单元测试
 npm run sample:word  # 生成 DOCX/JSON 示例
 npm run sample:ui    # 验证交互并生成十二张组件截图
 ```

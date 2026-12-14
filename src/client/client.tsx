@@ -24,8 +24,29 @@ function OpenButton(): ReactNode {
   return <button className="ms-root ms-icon ms-open-button" style={{ width: 32, height: 32 }} title="MeetScribe 会议记录 (Ctrl+E)" onClick={meetings.toggle}><Mark /></button>
 }
 
-function PanelIcon(): ReactNode {
-  return <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 10v4M8 6v12M12 3v18M16 7v10M20 10v4" /></svg>
+function PanelIcon(props: { size?: number }): ReactNode {
+  const size = props.size && props.size > 0 ? props.size : 20
+  return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 10v4M8 6v12M12 3v18M16 7v10M20 10v4" /></svg>
+}
+
+function MeetingTabTitle(): ReactNode {
+  return '会议记录'
+}
+
+function harnessColorScheme(prefersDark: boolean): 'dark' | 'light' {
+  const root = document.documentElement
+  const body = document.body
+  if (body?.hasAttribute('data-ds-dark-theme')) return 'dark'
+  const source = root.getAttribute('data-ds-theme-source')
+  if (source === 'dark' || source === 'light') return source
+  const scheme = root.style.colorScheme
+  if (scheme === 'dark' || scheme === 'light') return scheme
+  const legacy = [root, body].filter((element): element is HTMLElement => element instanceof HTMLElement)
+    .map((element) => `${element.className} ${element.getAttribute('data-theme') ?? ''} ${element.getAttribute('data-color-scheme') ?? ''}`)
+    .join(' ').toLowerCase()
+  if (legacy.includes('dark')) return 'dark'
+  if (legacy.includes('light')) return 'light'
+  return prefersDark ? 'dark' : 'light'
 }
 
 export const name = 'dsh-meetscribe'
@@ -40,14 +61,12 @@ export function apply(ctx: ClientContext): void {
     document.head.appendChild(style)
     const themeMedia = window.matchMedia('(prefers-color-scheme: dark)')
     const syncTheme = (): void => {
-      const declared = [document.documentElement, document.body]
-        .map((element) => `${element.className} ${element.getAttribute('data-theme') ?? ''} ${element.getAttribute('data-color-scheme') ?? ''}`)
-        .join(' ').toLowerCase()
-      document.documentElement.dataset.msTheme = declared.includes('dark') || (!declared.includes('light') && themeMedia.matches) ? 'dark' : 'light'
+      document.documentElement.dataset.msTheme = harnessColorScheme(themeMedia.matches)
     }
+    const themeAttributes = ['class', 'style', 'data-theme', 'data-color-scheme', 'data-ds-theme-source', 'data-ds-dark-theme']
     const themeObserver = new MutationObserver(syncTheme)
-    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme', 'data-color-scheme'] })
-    if (document.body) themeObserver.observe(document.body, { attributes: true, attributeFilter: ['class', 'data-theme', 'data-color-scheme'] })
+    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: themeAttributes })
+    if (document.body) themeObserver.observe(document.body, { attributes: true, attributeFilter: themeAttributes })
     themeMedia.addEventListener('change', syncTheme)
     syncTheme()
     meetings.setConversationHandoff((prompt) => {
@@ -80,8 +99,12 @@ export function apply(ctx: ClientContext): void {
   ctx.slots.inject('conversation.input.right', () => ctx.slots.register({ name: 'conversation.input.right', id: 'meetscribe.open', order: 80 }, OpenButton))
   ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: 'dsh-meetscribe', order: 70, label: () => 'MeetScribe' }, PanelIcon))
   ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'dsh-meetscribe' }, MeetScribeWorkspace))
-  ctx.effect(() => ctx.sidebarRightTabs.register({ id: 'dsh-meetscribe', kind: 'meetscribe', title: () => '会议记录', keepMounted: true }))
   ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({ name: 'sidebar.right.pane.tab', key: 'dsh-meetscribe' }, MeetingApp))
+  ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({ name: 'sidebar.right.pane.tab.title', key: 'dsh-meetscribe' }, MeetingTabTitle))
+  // Register on the plugin fiber, not inside an effect. Harness 0.3 adds the
+  // tab effect on the sidebar service; doing that from a nested effect stalls boot.
+  const disposeRightTab = ctx.sidebarRightTabs.register({ id: 'dsh-meetscribe', kind: 'meetscribe', title: () => '会议记录', keepMounted: true })
+  ctx.effect(() => disposeRightTab)
   try {
     ctx.effect(() => {
       const unregister = ctx.shortcuts.register({

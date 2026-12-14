@@ -88,7 +88,7 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
   return value as Record<string, unknown>
 }
 
-export function apply(ctx: Context & { webServer: { register(route: { kind: 'prefix'; path: string; handler: (req: IncomingMessage, res: ServerResponse) => void }): () => void } }): void {
+export function apply(ctx: Context & { webServer: { register(route: { kind: 'prefix'; path: string; auth?: 'anonymous' | 'required' | 'deny'; handler: (req: IncomingMessage, res: ServerResponse, peer?: unknown) => void }): () => void } }): void {
   const dataRoot = process.platform === 'win32'
     ? join(process.env.LOCALAPPDATA ?? join(homedir(), 'AppData', 'Local'), 'dsh-meetscribe')
     : join(homedir(), '.local', 'share', 'dsh-meetscribe')
@@ -634,6 +634,9 @@ export function apply(ctx: Context & { webServer: { register(route: { kind: 'pre
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',
     path: BASE_PATH,
+    // Harness 0.3 defaults unmatched routes to authenticated. Desktop injects
+    // the owner cookie while forwarding dsh-app:// requests; Web sends its session cookie.
+    auth: 'required',
     handler: (req: IncomingMessage, res: ServerResponse) => {
       void route(req, res).catch((error) => {
         console.error('[dsh-meetscribe] Request failed:', error)

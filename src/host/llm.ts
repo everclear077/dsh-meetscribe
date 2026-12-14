@@ -41,7 +41,10 @@ interface DshModelCatalog {
   failures: readonly { id: string; name: string; message: string }[]
 }
 
-interface SessionControllerService {
+interface ModelCatalogService {
+  /** Harness 0.3 Host catalog behind `remote.models.catalog()`. */
+  catalog?(): Promise<DshModelCatalog>
+  /** Harness 0.2 conversation selector catalog. */
   modelCatalog?(): Promise<DshModelCatalog>
 }
 
@@ -104,9 +107,21 @@ function currentDefault(ctx: LlmContext): MinutesModelSelection | null {
 }
 
 /**
- * Read the exact Host catalog used by the DSH conversation model selector.
+ * Read the Host catalog the conversation model selector uses.
+ * Harness 0.3 exposes it as `modelController.catalog()` (`remote.models.catalog()`).
+ * Harness 0.2.2 keeps the same payload on `sessionController.modelCatalog()`.
  * Provider credentials and provider configuration are never read or returned.
  */
+function readModelCatalog(ctx: LlmContext): (() => Promise<DshModelCatalog>) | undefined {
+  const current = ctx.get?.('modelController') as ModelCatalogService | undefined
+  const catalog = current?.catalog
+  if (typeof catalog === 'function') return () => catalog.call(current)
+  const legacy = ctx.get?.('sessionController') as ModelCatalogService | undefined
+  const modelCatalog = legacy?.modelCatalog
+  if (typeof modelCatalog === 'function') return () => modelCatalog.call(legacy)
+  return undefined
+}
+
 export async function listMinutesModels(ctx: LlmContext): Promise<MinutesModelCatalog> {
   const errors: string[] = []
   let current: MinutesModelSelection | null = null
@@ -115,14 +130,14 @@ export async function listMinutesModels(ctx: LlmContext): Promise<MinutesModelCa
   } catch (error) {
     errors.push(`无法读取 DSH 当前模型：${errorMessage(error)}`)
   }
-  const controller = ctx.get?.('sessionController') as SessionControllerService | undefined
-  if (!controller || typeof controller.modelCatalog !== 'function') {
+  const readCatalog = readModelCatalog(ctx)
+  if (!readCatalog) {
     return { current, options: [], errors: [...errors, '当前 DSH 没有对话模型目录服务，请升级 Harness 后重试'] }
   }
 
   let catalog: DshModelCatalog
   try {
-    catalog = await controller.modelCatalog()
+    catalog = await readCatalog()
   } catch (error) {
     // Do not substitute a second registry walk: it can disagree with the
     // conversation selector about availability, ordering and reasoning data.

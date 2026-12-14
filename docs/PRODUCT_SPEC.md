@@ -178,7 +178,7 @@ dsh-meetscribe 是面向会议记录场景的 DeepSeek Harness 插件，核心�
 “识别设置 → 纪要生成模型”独立于上述本地 ASR/VAD/声纹下载管理：
 
 - 默认“跟随 DSH 当前模型”；用户也可选择 Harness 当前注册的明确 Provider/Model，选择只影响之后新启动的 Word 任务，不覆盖 DSH 对话默认设置或重定向进行中任务。
-- 模型列表直接来自 DSH 对话选择器使用的 `sessionController.modelCatalog()`，按 Provider 分组，并复用对话窗口的账号/官方 Provider 优先顺序和组内模型顺序；推理强度使用目录中的实际声明，不在插件中硬编码，没有声明 reasoning efforts 的模型只使用模型默认行为。目录读取失败时保留真实错误，不回退为另一份可能不同的自行枚举列表。
+- 模型列表直接来自 DSH 对话选择器使用的模型目录：Harness 0.3 为 `modelController.catalog()`，0.2.2 为 `sessionController.modelCatalog()`。按 Provider 分组，并复用对话窗口的账号/官方 Provider 优先顺序和组内模型顺序；推理强度使用目录中的实际声明，不在插件中硬编码，没有声明 reasoning efforts 的模型只使用模型默认行为。目录读取失败时保留真实错误，不回退为另一份可能不同的自行枚举列表。
 - 设置仅保存 provider、model 和可选 reasoningEffort，不保存 API Key、OAuth 或完整 Provider 配置。
 - 默认无响应超时 5 分钟，可在 1–30 分钟内调整。任意思考、正文或其他流事件都会重置计时；它不是在持续生成时仍强制生效的总截止时间。
 - 模型通道已失效或推理强度不受支持时，错误提供返回识别设置修复的明确路径；其他错误保留实际 Provider code/message。
@@ -323,7 +323,7 @@ AI 清理默认关闭，必须单独授权。清理失败或超时使用原始�
 12. 长会议文档不存在表格横向溢出、孤立标题、意外空白页和页码错误。
 13. 点击生成后，即使关闭浮窗，独立工作台仍持续显示同一 Host 任务的阶段、字符进度和最终结果。
 14. Provider 返回错误终态时显示实际 code/message，失败可重试，不能把认证、配额或网络错误统一误报为空内容。
-15. 设置页可选择跟随 DSH 或明确纪要模型；模型选项必须来自 DSH 对话选择器的同一 `modelCatalog` 并保持分组与顺序，显式 Provider/Model/reasoningEffort 必须进入下一次实际请求，不改变 DSH 默认选择。
+15. 设置页可选择跟随 DSH 或明确纪要模型；模型选项必须来自 DSH 对话选择器的同一模型目录（Harness 0.3 的 `modelController.catalog()`，0.2.2 的 `sessionController.modelCatalog()`）并保持分组与顺序，显式 Provider/Model/reasoningEffort 必须进入下一次实际请求，不改变 DSH 默认选择。
 16. 模型持续返回思考或正文超过 120 秒时不被固定总时限中断；连续无数据达到配置值后才中止，并显示可操作的超时原因。
 17. DSH 对话整理只追加完整草稿，不自动发送、不覆盖已有草稿；360px 工作台中任务与打开操作无横向溢出。
 18. 文件列表与已完成任务的“打开”都在 MeetScribe 内显示 DSH Office 转换后的 PDF，不出现下载链接，不调用外部 Office；转换失败显示真实原因。
