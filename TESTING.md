@@ -1,7 +1,7 @@
 # 测试报告
 
 最近更新：2026-11-22
-目标宿主：DeepSeek Harness Desktop **0.2.2-rc.5**（Windows 11 x64）
+目标宿主：DeepSeek Harness Desktop **0.2.2-rc.5** 与 **0.3.0-rc.2**（Windows 11 x64）。0.3 的插件契约按该版本源码适配；下文未另行注明的真实桌面实测仍属于 0.2.2-rc.5。
 
 本报告区分自动化测试、真实模型下载、真实桌面链路、合成输入和未验证项目，避免把界面样例当成识别验证。
 
@@ -9,7 +9,7 @@
 
 ```text
 npm run typecheck  通过
-npm test           60/60 通过
+npm test           61/61 通过
 npm run sample:ui  通过，重新生成 12 张组件截图
 npm pack <项目路径> --dry-run 通过，36 个文件，不含模型缓存或测试产物
 ```
@@ -32,7 +32,7 @@ npm pack <项目路径> --dry-run 通过，36 个文件，不含模型缓存或�
 - 会议原子持久化、说话人改名/合并/分段指派、异常中断状态恢复、当前清空和全部历史清空；
 - 设置范围校验、默认 800ms 句末静音、新装默认 0.65 说话人阈值、术语规则解析和 UTF-8 持久化；纪要模型默认 null（跟随 DSH）、无响应超时默认 300000ms 并限制在 1–30 分钟，显式路由去空白后持久化且额外 apiKey 字段被剥离，可重置为跟随 DSH；
 - Host 纪要任务按会议去重，完整经过 preparing/model/parsing/document/completed，记录版本；失败保留实际阶段和错误，释放重试锁，重试替换旧失败卡片，删除或清空后移除终态任务；reasoning 与正文字符计数跨阶段保留；
-- 纪要模型目录只调用 DSH 对话选择器同一 Host 接口 `sessionController.modelCatalog()`，保持账号/官方/其他 Provider 顺序和各组模型顺序，读取目录自带的 reasoning efforts/defaultEffort 与单 Provider failures，公开结果不含 apiKey；测试确认不会再调用 `listProviders/listModels/resolveModelInfo` 构造另一份列表，目录失败时也不替换数据源；显式 Provider/Model/reasoningEffort 覆盖 DSH 默认，缺省仍跟随 `currentSelection()`；
+- 纪要模型目录只调用 DSH 对话选择器同一 Host 接口：Harness 0.3 为 `modelController.catalog()`，0.2.2 回退 `sessionController.modelCatalog()`。保持账号/官方/其他 Provider 顺序和各组模型顺序，读取目录自带的 reasoning efforts/defaultEffort 与单 Provider failures，公开结果不含 apiKey；测试确认不会再调用 `listProviders/listModels/resolveModelInfo` 构造另一份列表，目录失败时也不替换数据源；显式 Provider/Model/reasoningEffort 覆盖 DSH 默认，缺省仍跟随 `currentSelection()`；
 - LLM 流收集不重复追加 block-end，支持无 delta 的块级回退，转发 reasoning effort 和最终字符进度；Harness `finish` 的 AUTH 等真实 failure 不再被误报为通用空内容，NO_ADAPTER 与 UNSUPPORTED_REASONING_EFFORT 指向识别设置，reasoning-only 与无响应超时分别给出可操作错误；
 - 无响应看门狗对停滞流执行 abort；合成流总耗时超过一个超时间隔，但每段思考/正文间隔低于阈值时仍成功完成，证明计时按活动重置而非固定总截止时间；
 - ASR 术语替换的中英混合、大小写、空白容忍、最长优先和英文整词边界；
@@ -57,7 +57,7 @@ UI 截图脚本实际验证当前会议清空、全部历史二次确认、录�
 
 ## 本轮纪要模型与超时修复验证边界
 
-- 已从当前安装的 Harness 0.2.2-rc.5 精确源码核对：对话选择器通过 `remote.session.modelCatalog()` 读取目录，Host 对应 `sessionController.modelCatalog()`；返回 `default/groups/failures`，各模型包含 `reasoning.efforts/defaultEffort`。MeetScribe 现在复用该接口及其 Provider 排序规则，不再猜测接口或另建模型列表。
+- 已从当时安装的 Harness 0.2.2-rc.5 精确源码核对：对话选择器通过 `remote.session.modelCatalog()` 读取目录，Host 对应 `sessionController.modelCatalog()`；返回 `default/groups/failures`，各模型包含 `reasoning.efforts/defaultEffort`。1.4.0 起优先调用 Harness 0.3 的 `modelController.catalog()` / `remote.models.catalog()`，并在该服务不存在时回退到上述 0.2.2 接口；Provider 排序规则不变，仍不另建模型列表。
 - 新 Host 路由、DSH 对话模型目录复用、显式模型路由、无响应看门狗及设置保存已由 54 项自动化测试和合成 UI 交互覆盖；这些测试不向外部 Provider 发送真实会议内容。
 - 最终真实 Harness 检查时发现正在录音，因此本轮**没有重启 Harness，也没有把新设置页或新生成请求记为真实桌面验证通过**。未读取或复制会议正文，未清空历史。待无活动录音后仍需复测模型列表、显式选择保存和一次合成会议 Word 生成。
 

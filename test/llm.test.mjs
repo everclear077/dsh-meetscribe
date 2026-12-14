@@ -15,9 +15,16 @@ function context(chunks, selection = { provider: 'synthetic', model: 'test-model
     ctx: {
       get(name) {
         if (name === 'agentDefaultModel') return { currentSelection: () => selection }
-        if (name === 'sessionController') return {
+        if (name === 'modelController' && !catalog.legacyCatalog) return {
+          async catalog() {
+            catalogCalls.push('modelController')
+            if (catalog.modelCatalogError) throw new Error(catalog.modelCatalogError)
+            return catalog.modelCatalog ?? { default: selection, groups: [], failures: [] }
+          },
+        }
+        if (name === 'sessionController' && catalog.legacyCatalog) return {
           async modelCatalog() {
-            catalogCalls.push(true)
+            catalogCalls.push('sessionController')
             if (catalog.modelCatalogError) throw new Error(catalog.modelCatalogError)
             return catalog.modelCatalog ?? { default: selection, groups: [], failures: [] }
           },
@@ -113,9 +120,24 @@ test('minutes catalog reuses the DSH conversation modelCatalog and its display o
   assert.deepEqual(catalog.options[4].reasoningEfforts.map((effort) => effort.id), ['standard', 'deep'])
   assert.equal(catalog.options[4].defaultReasoningEffort, 'deep')
   assert.match(catalog.errors[0], /Broken Provider.*synthetic catalog unavailable/)
-  assert.equal(catalogCalls.length, 1)
+  assert.deepEqual(catalogCalls, ['modelController'])
   assert.deepEqual(registryCalls, [], 'must not build a divergent list through llm registry enumeration')
   assert.equal('apiKey' in catalog, false)
+})
+
+test('minutes catalog still reads the Harness 0.2 sessionController catalog', async () => {
+  const { ctx, catalogCalls, registryCalls } = context([], { provider: 'synthetic', model: 'legacy-model' }, {
+    legacyCatalog: true,
+    modelCatalog: {
+      default: { provider: 'synthetic', model: 'legacy-model' },
+      groups: [{ id: 'synthetic', name: 'Synthetic Provider', models: [{ id: 'legacy-model', name: 'Legacy Model' }] }],
+      failures: [],
+    },
+  })
+  const catalog = await listMinutesModels(ctx)
+  assert.equal(catalog.options[0]?.model, 'legacy-model')
+  assert.deepEqual(catalogCalls, ['sessionController'])
+  assert.deepEqual(registryCalls, [])
 })
 
 test('minutes catalog preserves DSH catalog failures without substituting another model list', async () => {
@@ -180,11 +202,18 @@ test('a stalled stream is aborted after the configured inactivity limit', async 
       }, { once: true })
     })
   }])
-  await assert.rejects(
-    completeWithModel(ctx, 'system', 'user', { idleTimeoutMs: 20 }),
-    /请求超时.*1 秒.*没有返回数据/,
-  )
-  assert.equal(calls[0].signal.aborted, true)
+  // The production idle timer is unref'd so it cannot block Harness shutdown.
+  // Keep a referenced handle until the assertion, or this file's event loop ends first.
+  const keepAlive = setInterval(() => {}, 1000)
+  try {
+    await assert.rejects(
+      completeWithModel(ctx, 'system', 'user', { idleTimeoutMs: 20 }),
+      /请求超时.*1 秒.*没有返回数据/,
+    )
+    assert.equal(calls[0].signal.aborted, true)
+  } finally {
+    clearInterval(keepAlive)
+  }
 })
 
 test('reasoning and text reset the inactivity timer instead of imposing a total deadline', async () => {

@@ -4,6 +4,23 @@
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-14
+
+### Changed
+
+- 兼容 DeepSeek Harness **0.3.0-rc.2**，同时保留 **0.2.2-rc.5**。`engines.dsh` 调整为 `>=0.2.2-rc.5 <0.4.0-0`。
+- 纪要模型目录改为优先读取 Harness 0.3 的 `modelController.catalog()`（对话选择器的 `remote.models.catalog()`）；宿主仍是 0.2.2 时回退 `sessionController.modelCatalog()`。分组、排序、推理强度和失败信息仍来自这一份目录。
+- `/meetscribe` 在 Harness 0.3 上显式要求已认证访问。桌面版由应用转发 `dsh-app://app` 请求时注入所有者 cookie，Web 版沿用会话 cookie。
+- 客户端主题跟随 Harness 0.3 写到文档上的 `data-ds-dark-theme`、`data-ds-theme-source` 和 `color-scheme`，并继续识别旧的 class / `data-theme`。
+- 右侧会议标签在插件入口直接注册，避免在 effect 内向侧栏服务再注册 effect 时卡住 0.3 启动。同时注册 0.3 的标签标题槽。
+- 客户端 peer 依赖同时接受 React 18.2 与 React 19.3，类型检查按 React 19.3 进行。
+
+### Verified
+
+- 对照 Harness `dsh-v0.3.0-rc.2` 源码核对了模型目录、Web 路由认证、Office 转换、LLM 流事件、对话草稿、快捷键、左侧栏、浮层和右侧标签的当前契约。
+- TypeScript 与 **61/61** 项单元测试通过，包括 0.3 模型目录和 0.2.2 回退。
+- 本环境没有安装 DeepSeek Harness Desktop，因此没有把这次改动记为真实桌面 GUI 通过。
+
 ## [1.3.0] - 2026-11-22
 
 ### Added

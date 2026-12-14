@@ -1,6 +1,6 @@
 # dsh-meetscribe 技术架构
 
-更新日期：2026-11-22
+更新日期：2026-12-14
 状态：v0.1 实际实现说明
 
 ## 1. 进程与数据流
@@ -58,7 +58,7 @@ Harness Browser Client                             │
 
 `src/client/document-preview.tsx` 是独立工作台、已完成任务和浮窗“纪要文件”共用的预览组件。它获取 Host 返回的 PDF，强制检查 `application/pdf`，以 Object URL 在 MeetScribe 自己的 modal/iframe 中展示；卸载时中止请求并释放 URL。组件通过 React Portal 挂载到 `document.body` 并保留 `ms-root` 主题变量，避免被浮窗的 transform/overflow 层叠上下文裁剪或让浮窗盖住弹窗。它不调用 `shell.openExternal`、文件管理器或外部 Office。独立工作台不能假定右侧栏存在已挂载 Session，因此没有采用依赖 Session surface 的 `sidebarRight.openResource()`。
 
-“识别设置”复用 `MeetingSettings` 和既有 Settings/Model API；卸载 Harness `settings.section` 只改变入口，不改变设置持久化或识别行为。纪要模型区域另调用 `/minutes-models`，直接读取 DSH 对话选择器的同一份 `sessionController.modelCatalog()`，保持 Provider 分组、顺序和 reasoning 元数据。`minutesModel=null` 表示跟随 DSH；显式路由只用于新 Word 任务，不写回 DSH 默认模型。会议生成、删除和清空事件仍通过 SSE 更新同一控制器，工作台也可手动刷新摘要列表。
+“识别设置”复用 `MeetingSettings` 和既有 Settings/Model API；卸载 Harness `settings.section` 只改变入口，不改变设置持久化或识别行为。纪要模型区域另调用 `/minutes-models`。Harness 0.3 读取对话选择器的同一份 `modelController.catalog()`，0.2.2 回退到 `sessionController.modelCatalog()`，保持 Provider 分组、顺序和 reasoning 元数据。`minutesModel=null` 表示跟随 DSH；显式路由只用于新 Word 任务，不写回 DSH 默认模型。会议生成、删除和清空事件仍通过 SSE 更新同一控制器，工作台也可手动刷新摘要列表。
 
 `MinutesTemplateManager` 调用 `/minutes-templates` 上传、选择默认和删除本地模板。上传使用原始 File body，不在浏览器自行构造 multipart；列表只显示内置模板与本地索引中的用户模板，切换默认只影响之后的新任务。
 
@@ -215,7 +215,7 @@ docx 原生 OOXML 渲染；有快照时合并自定义模板样式、编号和�
 
 `MinutesTaskManager` 在后台执行上述流程，按 preparing(10%) → model(25% 起) → parsing(80%) → document(90%) → completed(100%) 广播。首个 reasoning 事件会报告实际推理字符数但进度保持 25%；正文首个 delta 后提高到 45%，后续约每 512 个推理或正文字符以及结束时报告实际计数。进度只前进且完成前不超过 95%。关闭浮窗或切换工作台页面不取消任务。
 
-`listMinutesModels()` 直接调用当前安装 Harness 的 `sessionController.modelCatalog()`。这正是浏览器对话模型选择器通过 `remote.session.modelCatalog()` 读取的 Host 目录，因此 MeetScribe 不再用 `llm.listProviders/listModels/resolveModelInfo` 另建一份可能不同的投影。插件保留 DSH 返回的 Provider 分组、组内模型顺序、模型名称、说明、`reasoning.efforts/defaultEffort` 和按 Provider 隔离的 failures，并复用对话选择器的账号/官方 Provider 优先顺序与“DeepSeek 账号”显示名。目录整体读取失败时显示真实错误，不回退到另一套枚举；公开响应不包含 Provider 配置或凭据。最终生成请求仍由 Harness 校验路由与推理强度。
+`listMinutesModels()` 优先调用 Harness 0.3 的 `modelController.catalog()`，这正是浏览器对话模型选择器通过 `remote.models.catalog()` 读取的 Host 目录；在只有 0.2.2 的 `sessionController.modelCatalog()` 时回退到该接口。MeetScribe 不再用 `llm.listProviders/listModels/resolveModelInfo` 另建一份可能不同的投影。插件保留 DSH 返回的 Provider 分组、组内模型顺序、模型名称、说明、`reasoning.efforts/defaultEffort` 和按 Provider 隔离的 failures，并复用对话选择器的账号/官方 Provider 优先顺序与“DeepSeek 账号”显示名。目录整体读取失败时显示真实错误，不回退到另一套枚举；公开响应不包含 Provider 配置或凭据。最终生成请求仍由 Harness 校验路由与推理强度。
 
 `llm.ts` 收集 `text-delta`，按 block index 防止 `block-end` 重复追加，并支持只有 assembled block 的适配器；reasoning 只计数，不混入正文。显式 `minutesModel` 优先，只有 null 才调用 `agentDefaultModel.currentSelection()`。请求使用可重置的 `AbortController` 看门狗：每个流事件都重置无响应计时，不再使用 `AbortSignal.timeout(120000)` 作为总期限；超时后中止请求并报告实际无响应时长。除迭代异常外，还处理 Harness 规范化的 `finish.reason.kind=error|aborted`，透传实际 failure code/message，并对 NO_ADAPTER 和 UNSUPPORTED_REASONING_EFFORT 指出设置修复入口。只有正常终态且确实没有正文时才区分 reasoning-only、输出长度上限或空流，不再统一报“空内容”。诊断日志只记录事件计数、reasoning 字符数和 finish kind，不记录会议或模型正文。
 
