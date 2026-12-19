@@ -28,6 +28,8 @@ await light.screenshot({ path: 'docs/images/floating-transcript.png', fullPage: 
 if (await light.locator('.ms-controls').count()) throw new Error('Recording controls are still rendered in the footer.')
 if (await light.locator('.ms-header .ms-record-control').count() !== 1) throw new Error('Header recording control is missing.')
 if ((await light.locator('.ms-header .ms-live').textContent()) !== '') throw new Error('Header status still displays duplicate text.')
+const sidebarButton = light.locator('.ms-header .ms-sidebar-control')
+if (await sidebarButton.count() !== 1 || await sidebarButton.getAttribute('aria-label') !== '在右侧栏打开') throw new Error('Floating window is missing the sidebar entry.')
 await light.getByTitle('展开详情').click()
 const layerCheck = await light.evaluate(() => {
   const float = document.querySelector('.ms-float')
@@ -67,6 +69,9 @@ await light.getByRole('button', { name: '清空全部', exact: true }).click()
 await light.getByRole('button', { name: '确认清空', exact: true }).click()
 await light.locator('.ms-notice').filter({ hasText: '已清空全部历史会议' }).waitFor()
 if (await light.locator('.ms-history-item').count()) throw new Error('Clear history did not remove every meeting.')
+await sidebarButton.click()
+await light.waitForFunction(() => window.__meetScribeGallerySidebarCalls === 1)
+if (await light.locator('.ms-float').count()) throw new Error('Opening in the sidebar did not close the floating window.')
 await light.close()
 
 const conversationHandoff = await galleryPage('light')
@@ -89,6 +94,26 @@ await dark.getByTitle('恢复浮窗').click()
 await dark.getByTitle('展开详情').click()
 await dark.screenshot({ path: 'docs/images/expanded-transcript-dark.png', fullPage: true })
 await dark.close()
+
+const floatingNarrow = await galleryPage('light')
+await floatingNarrow.setViewportSize({ width: 360, height: 760 })
+await floatingNarrow.waitForTimeout(100)
+const narrowFloat = await floatingNarrow.evaluate(() => {
+  const header = document.querySelector('.ms-float .ms-header')
+  const buttons = [...document.querySelectorAll('.ms-float .ms-header .ms-icon')]
+  return {
+    viewport: window.innerWidth,
+    documentWidth: document.documentElement.scrollWidth,
+    headerFits: !!header && header.scrollWidth <= header.clientWidth + 1,
+    iconCount: buttons.length,
+    sidebarVisible: !!document.querySelector('.ms-float .ms-sidebar-control')?.getBoundingClientRect().width,
+    actionsVisible: buttons.every((button) => { const rect = button.getBoundingClientRect(); return rect.width > 0 && rect.left >= -0.5 && rect.right <= window.innerWidth + 0.5 }),
+  }
+})
+if (narrowFloat.documentWidth > narrowFloat.viewport || !narrowFloat.headerFits || narrowFloat.iconCount !== 9 || !narrowFloat.sidebarVisible || !narrowFloat.actionsVisible) {
+  throw new Error(`Narrow floating header layout is broken: ${JSON.stringify(narrowFloat)}`)
+}
+await floatingNarrow.close()
 
 const recordingHistory = await galleryPage('light')
 await recordingHistory.evaluate(() => {

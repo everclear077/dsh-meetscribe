@@ -463,4 +463,7 @@ export const styles = String.raw`
   .ms-document-open { width: 32px; padding: 4px; }
   .ms-document-time { font-size: 10px; }
 }
+@media (max-width: 380px) {
+  .ms-float .ms-header .ms-brand { display: none; }
+}
 `

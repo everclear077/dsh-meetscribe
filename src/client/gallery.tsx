@@ -121,9 +121,14 @@ const view = (globalThis as unknown as { meetScribeGalleryView?: string }).meetS
 const workspace = view === 'workspace' || view === 'workspace-settings' || view === 'workspace-tasks'
 ;(globalThis as unknown as { meetScribeGalleryController?: typeof meetings }).meetScribeGalleryController = meetings
 if (view === 'settings' || workspace) document.querySelector('.gallery-caption')?.remove()
+function galleryOpenSidebar(): void {
+  const scope = globalThis as unknown as { __meetScribeGallerySidebarCalls?: number }
+  scope.__meetScribeGallerySidebarCalls = (scope.__meetScribeGallerySidebarCalls ?? 0) + 1
+  meetings.close()
+}
 void meetings.init().then(() => {
   if (!view || view === 'meeting') meetings.open(false)
   createRoot(document.getElementById('root')!).render(workspace
     ? <MeetScribeWorkspace initialView={view === 'workspace-settings' ? 'settings' : 'documents'} />
-    : view === 'settings' ? <div className="gallery-settings"><MeetingSettings /></div> : <MeetingApp />)
+    : view === 'settings' ? <div className="gallery-settings"><MeetingSettings /></div> : <MeetingApp onOpenSidebar={galleryOpenSidebar} />)
 })

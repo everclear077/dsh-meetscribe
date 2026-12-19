@@ -19,11 +19,12 @@
 - 修复 DSH 0.3 快捷键注册必然失败：`meetscribe.toggle` 的 Web 默认键位由非法的 `Ctrl+E` 改为 DSH 0.3 允许的 `Mod+Shift+,`（`Comma + primary + shift`，三平台通用，避开内置 `Mod+/` 等默认值），桌面端保持 Ctrl+E；输入框入口提示按运行端显示对应快捷键，注册抛错时继续使用 DOM Ctrl+E 兜底。
 - 修复 DSH 0.3 右侧栏会议面板不可达且被直接注册为浮窗 Portal：注册 `sidebar.right.pane.tab` 时改用 `MeetingPanelApp`（显式 `panel` 模式），为页签定义增加 `guide` 导览入口“会议记录”，浮窗顶部按钮调用 `sidebarRight.openTab('meetscribe')` 并在成功后关闭浮窗；当前没有显示中会话（如主工作台）时显示中文引导提示并保持浮窗，不泄露内部错误。
 - 修复 DSH 0.3 `OfficeKitError` 被统一落成通用 500：按 `unavailable`/`busy`（503）、`timeout`（504）、`source-changed`（409）、`input-too-large`（413）、`output-too-large`/`invalid-output`（502）、`unsupported-format`（415）、`invalid-document`（422）、`invalid-request`（400）、`failed`/未知码（500）映射为固定中文消息，不返回引擎诊断或本机路径，并保留旧版中文/英文不可用消息的 503 兼容。
+- 修复窄屏浮窗头部横向溢出：新增“在右侧栏打开”按钮后，≤380px 视口隐藏装饰性品牌标记，360px 宽度下 9 个头部控制按钮全部可见且不溢出。
 - 修复 DSH 0.3 无 Workspace 时“在 DSH 对话中整理”静默丢弃草稿：异步交接先等待 `workspaces`/`sessions` 列表 ready，已有工作区时由 DSH 选择当前/最近工作区，首次安装调用 `initializeDefault()` 并显式传入返回的 `workspaceId`；无法初始化、超时或取消时显示中文错误并保持浮窗打开，DSH 0.2.2 无 `workspaces` 服务时保持原有 `startSession` 调用。
 
 ### Verified
 
-- `npm run typecheck` 通过；`npm test` **107/107 通过**（13 个测试文件）；`npm run build`、`npm run sample:ui`（组件交互断言与 12 张截图重新生成）通过；`npm pack --dry-run` 通过（36 个文件，包体约 1.8 MB，解压后约 3.4 MB）；文档相对链接与脱敏扫描通过。
+- `npm run typecheck` 通过；`npm test` **107/107 通过**（13 个测试文件）；`npm run build`、`npm run sample:ui`（组件交互断言含浮窗右侧栏入口与 360px 窄屏头部布局、12 张截图重新生成）通过；`npm pack --dry-run` 通过（36 个文件，包体约 1.8 MB，解压后约 3.4 MB）；文档相对链接与脱敏扫描通过。
 - 已对照官方 `@deepseek-ai/dsh@0.3.0-rc.4` 包核对快捷键注册校验与内置默认键位、右侧栏页签/导览与 `openTab` 行为、`workspaces` 服务与 `startSession` 草稿逻辑、`OfficeKitError` 错误码及 `dsh.client` manifest 字段。
 - 未在真实 DSH 0.3 Desktop 中执行端到端 GUI 验证（当前开发环境 Node 版本不满足 0.3 CLI 引擎要求）；真实快捷键分发、右侧栏宿主渲染、工作区 RPC 和真实 OfficeKit 转换仍需在目标环境验收，详见 [TESTING.md](TESTING.md)。
 
