@@ -1,4 +1,6 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { constants } from "node:fs";
+import { copyFile, link, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import {
   AlignmentType,
@@ -638,6 +640,25 @@ export async function buildMinutesDocx(data: MeetingMinutes, options: MinutesDoc
 export interface GenerateMinutesOptions extends MinutesDocumentOptions {
   /** Validated immutable DOCX bytes captured when the generation task starts. */
   template?: Uint8Array;
+  /** Explicit opt-in for replacing an existing target file; defaults to no-clobber. */
+  overwrite?: boolean;
+}
+
+async function publishNoClobber(temporary: string, target: string): Promise<void> {
+  try {
+    await link(temporary, target);
+    await rm(temporary, { force: true }).catch(() => undefined);
+    return;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (code === "EEXIST") throw error;
+    if (code !== "EXDEV" && code !== "EPERM" && code !== "EACCES" && code !== "ENOTSUP" && code !== "ENOSYS" && code !== "EINVAL") {
+      throw error;
+    }
+  }
+  // Filesystems without hard links: exclusive copy is still atomic no-clobber.
+  await copyFile(temporary, target, constants.COPYFILE_EXCL);
+  await rm(temporary, { force: true }).catch(() => undefined);
 }
 
 export async function generateMinutesDocx(
@@ -651,7 +672,16 @@ export async function generateMinutesDocx(
   const buffer = options.template
     ? (await import("./template.js")).applyMinutesTemplate(data, options.template)
     : await buildMinutesDocx(data, options);
-  await mkdir(dirname(resolve(outputPath)), { recursive: true });
-  await writeFile(outputPath, await buffer);
+  const target = resolve(outputPath);
+  await mkdir(dirname(target), { recursive: true });
+  const temporary = `${target}.${process.pid}-${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, await buffer);
+    if (options.overwrite) await rename(temporary, target);
+    else await publishNoClobber(temporary, target);
+  } catch (error) {
+    await rm(temporary, { force: true }).catch(() => undefined);
+    throw error;
+  }
   return outputPath;
 }

@@ -28,7 +28,7 @@ function modelProgressLabel(task: MinutesTask): string {
   return '已发送完整逐字稿，正在等待所选纪要模型响应'
 }
 
-function GenerationTask({ task, onOpen }: { task: MinutesTask; onOpen: (target: DocumentPreviewTarget) => void }): ReactNode {
+function GenerationTask({ task, onOpen }: { task: MinutesTask; onOpen: (task: MinutesTask) => void }): ReactNode {
   const currentStep = task.stage === 'completed' ? taskSteps.length : taskSteps.findIndex((step) => step.id === task.stage)
   return <article className={`ms-generation-task is-${task.status}`}>
     <div className="ms-generation-task-heading">
@@ -41,7 +41,7 @@ function GenerationTask({ task, onOpen }: { task: MinutesTask; onOpen: (target: 
     </ol>
     {task.status === 'running' && task.stage === 'model' && <small className="ms-generation-detail">{modelProgressLabel(task)}</small>}
     {task.status === 'failed' && <div className="ms-generation-error" role="alert"><span>{task.error}</span><button className="ms-action" onClick={() => void meetings.generate(task.meetingId)}>重试生成</button></div>}
-    {task.status === 'completed' && task.version !== undefined && <button type="button" className="ms-action" onClick={() => onOpen({ meetingId: task.meetingId, version: task.version!, fileName: `${task.meetingTitle}-纪要-v${task.version}.docx` })}><Icon name="file" />在 DSH 中打开</button>}
+    {task.status === 'completed' && task.version !== undefined && <button type="button" className="ms-action" onClick={() => onOpen(task)}><Icon name="file" />在 DSH 中打开</button>}
   </article>
 }
 
@@ -56,6 +56,16 @@ export function MeetScribeWorkspace({ initialView = 'documents' }: { initialView
   const visibleDocuments = useMemo(() => queryMinutesDocuments(documents, query, sort), [documents, query, sort])
   const visibleTasks = useMemo(() => [...state.minutesTasks].sort((a, b) => Number(b.status === 'running') - Number(a.status === 'running') || b.updatedAt.localeCompare(a.updatedAt)), [state.minutesTasks])
   const runningTasks = visibleTasks.filter((task) => task.status === 'running').length
+  const openCompletedTask = (task: MinutesTask): void => {
+    const version = task.version
+    if (version === undefined) return
+    const document = documents.find((item) => item.meetingId === task.meetingId && item.version === version)
+    setPreview({
+      meetingId: task.meetingId,
+      version,
+      fileName: document?.fileName ?? `${task.meetingTitle}-纪要-v${version}.docx`,
+    })
+  }
   const refresh = async (): Promise<void> => {
     if (refreshing) return
     setRefreshing(true)
@@ -88,7 +98,7 @@ export function MeetScribeWorkspace({ initialView = 'documents' }: { initialView
         {state.error && <div className="ms-error" role="alert">{state.error}</div>}
         {visibleTasks.length > 0 && <section className="ms-generation-tasks" aria-labelledby="ms-generation-tasks-title">
           <div className="ms-generation-tasks-heading"><h2 id="ms-generation-tasks-title">生成任务</h2><span>{runningTasks > 0 ? `${runningTasks} 个进行中` : '最近任务'}</span></div>
-          <div className="ms-generation-task-list">{visibleTasks.map((task) => <GenerationTask task={task} onOpen={setPreview} key={task.id} />)}</div>
+          <div className="ms-generation-task-list">{visibleTasks.map((task) => <GenerationTask task={task} onOpen={openCompletedTask} key={task.id} />)}</div>
         </section>}
         <div className="ms-document-list">
           {visibleDocuments.length > 0 && <div className="ms-document-list-head" aria-hidden="true"><span>文件</span><span>版本</span><span>生成时间</span><span>操作</span></div>}

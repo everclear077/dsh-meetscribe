@@ -22,6 +22,7 @@ const METADATA_KEYS = [
   "absentees",
   "project",
   "confidentiality",
+  "notes",
 ] as const;
 
 const ROOT_KEYS = [
@@ -163,12 +164,61 @@ export class MinutesValidationError extends Error {
   }
 }
 
+function extractJsonObject(text: string): string | null {
+  let start = text.indexOf("{");
+  let attempts = 0;
+  while (start >= 0 && attempts < 64) {
+    attempts += 1;
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    let closed = -1;
+    for (let index = start; index < text.length; index += 1) {
+      const character = text[index]!;
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (character === "\\") escaped = true;
+        else if (character === '"') inString = false;
+        continue;
+      }
+      if (character === '"') {
+        inString = true;
+      } else if (character === "{") {
+        depth += 1;
+      } else if (character === "}") {
+        depth -= 1;
+        if (depth === 0) {
+          closed = index;
+          break;
+        }
+      }
+    }
+    if (closed >= 0) {
+      const candidate = text.slice(start, closed + 1);
+      try {
+        JSON.parse(candidate);
+        return candidate;
+      } catch {
+        start = text.indexOf("{", closed + 1);
+        continue;
+      }
+    }
+    start = text.indexOf("{", start + 1);
+  }
+  return null;
+}
+
 export function sanitizeLlmJsonResponse(response: string): string {
   if (typeof response !== "string") {
     throw new TypeError("LLM 输出应为字符串。");
   }
 
   let text = response.replace(/^﻿/, "").trim();
+  // Prefer a balanced, parseable object so triple-backticks inside string values
+  // (or braces inside prose) cannot truncate the model's JSON.
+  const object = extractJsonObject(text);
+  if (object !== null) return object.trim();
+
   const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(text);
   if (fenced) {
     text = fenced[1].trim();
@@ -223,6 +273,7 @@ export function validateMinutes(value: unknown): MinutesValidationResult {
       "待补充",
       errors,
     ),
+    notes: readString(rawMetadata.notes, "$.metadata.notes", "", errors),
   };
 
   const agenda = readStringArray(value.agenda, "$.agenda", errors);

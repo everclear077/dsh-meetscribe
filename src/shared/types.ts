@@ -23,7 +23,6 @@ export interface TranscriptSegment {
   status: SegmentStatus
   speakerConfidence?: number
   manuallyAssigned?: boolean
-  embedding?: number[]
   createdAt: string
   updatedAt: string
 }
@@ -83,6 +82,22 @@ export interface Meeting {
   metadata: MeetingMetadata
   speakers: Speaker[]
   segments: TranscriptSegment[]
+  vocabulary: string[]
+  generatedFiles: GeneratedFile[]
+}
+
+/** Listing shape returned by `GET /meetings`; full transcripts stay on the detail route. */
+export interface MeetingSummary {
+  id: string
+  title: string
+  status: MeetingStatus
+  createdAt: string
+  updatedAt: string
+  startedAt?: string
+  endedAt?: string
+  metadata: MeetingMetadata
+  speakers: Speaker[]
+  segmentCount: number
   vocabulary: string[]
   generatedFiles: GeneratedFile[]
 }
@@ -170,6 +185,66 @@ export interface ModelStatus {
   loading: boolean
   progress: ModelProgress | null
   error?: string
+}
+
+export interface ModelFileStatus {
+  name: string
+  exists: boolean
+  size: number
+}
+
+export interface AsrModelStatus {
+  repo?: string
+  ready: boolean
+  loaded: boolean
+  loading?: boolean
+  progress?: ModelProgress | null
+  error?: string | null
+  files: ModelFileStatus[]
+  arch?: string
+  variant?: string
+  streaming?: false
+  engine?: string
+}
+
+export interface VadModelStatus {
+  repo?: string
+  ready: boolean
+  loaded: boolean
+  loading?: boolean
+  progress?: ModelProgress | null
+  size?: number
+  error?: string | null
+  files?: ModelFileStatus[]
+}
+
+export interface SpeakerModelStatus {
+  ready: boolean
+  loaded?: boolean
+  loading?: boolean
+  progress?: ModelProgress | null
+  error?: string | null
+  files?: ModelFileStatus[]
+  threshold?: number
+  maxSpeakers?: number
+}
+
+export interface ModelsStatus {
+  asr: AsrModelStatus
+  vad: VadModelStatus
+  speaker: SpeakerModelStatus
+  loading?: boolean
+  preparing?: boolean
+  progress: ModelProgress | null
+  error: string | null
+  updatedAt?: string
+}
+
+export interface HotkeyStatus {
+  registered: boolean
+  shortcut: string
+  helperRunning: boolean
+  error?: string | null
 }
 
 export const SPEAKER_COLORS = ['#3d7a6b', '#4d6fa5', '#9a633c', '#805d9b', '#a34f62', '#5f7a3d', '#387987', '#9a6b86']

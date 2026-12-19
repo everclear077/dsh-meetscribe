@@ -7,11 +7,13 @@
  * detect(); RMS remains a compatibility fallback for other voice interactions.
  */
 import { statSync } from 'node:fs'
+import { stat } from 'node:fs/promises'
 import {
   TranscribeModel,
   type TranscriptionResult,
   type VadResult,
 } from 'transcribe-cpp'
+import { fileSha256 } from './download.ts'
 import { LOCAL_MODEL_CATALOG, type LocalModelPaths } from './model-manager.ts'
 
 export const LOCAL_ASR_MODEL = LOCAL_MODEL_CATALOG.asr.fileName
@@ -33,6 +35,49 @@ function fileSize(path: string): number {
   } catch {
     return 0
   }
+}
+
+const verifiedHashCache = new Map<string, Promise<string>>()
+
+async function cachedFileSha256(path: string, size: number, mtimeMs: number): Promise<string> {
+  const key = `${path}|${size}|${Math.trunc(mtimeMs)}`
+  let pending = verifiedHashCache.get(key)
+  if (!pending) {
+    pending = fileSha256(path).catch((error) => {
+      verifiedHashCache.delete(key)
+      throw error
+    })
+    if (verifiedHashCache.size >= 16) {
+      const oldest = verifiedHashCache.keys().next().value
+      if (oldest !== undefined) verifiedHashCache.delete(oldest)
+    }
+    verifiedHashCache.set(key, pending)
+  }
+  return pending
+}
+
+/** Verify the local model file against the pinned catalog size and SHA-256 before loading. */
+export async function verifyLocalModelFile(kind: 'asr' | 'vad', path: string): Promise<string | null> {
+  const definition = LOCAL_MODEL_CATALOG[kind]
+  const label = kind === 'asr' ? '识别' : 'VAD '
+  let info
+  try {
+    info = await stat(path)
+  } catch {
+    return kind === 'asr' ? missingModelMessage(path) : missingVadModelMessage(path)
+  }
+  if (!info.isFile()) return `本地${label}模型路径不是普通文件：${path}`
+  if (info.size !== definition.size) {
+    return `本地${label}模型文件大小校验失败（期望 ${definition.size}，实际 ${info.size}），请重新下载模型`
+  }
+  let digest: string
+  try {
+    digest = await cachedFileSha256(path, info.size, info.mtimeMs)
+  } catch (error) {
+    return `无法读取本地${label}模型文件：${error instanceof Error ? error.message : String(error)}`
+  }
+  if (digest !== definition.sha256) return `本地${label}模型文件 SHA-256 校验失败，请重新下载模型`
+  return null
 }
 
 export interface AsrRuntimeOptions {
@@ -66,6 +111,8 @@ export interface LocalVadModel {
 export interface LocalRuntimeDependencies {
   loadAsrModel?: (path: string) => Promise<LocalAsrModel>
   loadVadModel?: (path: string) => Promise<LocalVadModel>
+  /** Optional model integrity verifier; defaults to the pinned catalog when using production loaders. */
+  verifyModel?: (kind: 'asr' | 'vad', path: string) => Promise<string | null>
   now?: () => number
 }
 
@@ -98,13 +145,14 @@ export interface ModelsStatus {
     repo: string
     ready: boolean
     loaded: boolean
+    loading: boolean
     files: ModelFileStatus[]
     arch?: string
     variant?: string
     streaming: false
     error?: string
   }
-  vad: { repo: string; ready: boolean; loaded: boolean; size: number; error?: string }
+  vad: { repo: string; ready: boolean; loaded: boolean; loading: boolean; size: number; error?: string }
   loading: boolean
   error?: string
   progress: null
@@ -131,6 +179,10 @@ function missingModelMessage(path: string): string {
   return `未找到本地识别模型：${path}。请打开左侧 MeetScribe 的“识别设置”，点击“检查并准备模型”。`
 }
 
+function missingVadModelMessage(path: string): string {
+  return `未找到本地 VAD 模型：${path || LOCAL_VAD_MODEL}。请打开左侧 MeetScribe 的“识别设置”，点击“检查并准备模型”。`
+}
+
 export function createAsrRuntime(
   options: AsrRuntimeOptions,
   dependencies: LocalRuntimeDependencies = {},
@@ -139,6 +191,12 @@ export function createAsrRuntime(
   const now = dependencies.now ?? Date.now
   const loadAsr = dependencies.loadAsrModel ?? ((path: string) => TranscribeModel.load(path, { backend: 'cpu' }))
   const loadVad = dependencies.loadVadModel ?? ((path: string) => TranscribeModel.load(path, { backend: 'cpu' }))
+  const verifyAsrModel = dependencies.verifyModel
+    ? (path: string) => dependencies.verifyModel!('asr', path)
+    : dependencies.loadAsrModel ? null : (path: string) => verifyLocalModelFile('asr', path)
+  const verifyVadModel = dependencies.verifyModel
+    ? (path: string) => dependencies.verifyModel!('vad', path)
+    : dependencies.loadVadModel ? null : (path: string) => verifyLocalModelFile('vad', path)
   const segments = new Map<string, Map<number, SegmentState>>()
   const finalized = new Map<string, Map<number, string>>()
   const finalizing = new Map<string, Map<number, Promise<string>>>()
@@ -150,41 +208,71 @@ export function createAsrRuntime(
   let vadLoading: Promise<LocalVadModel | null> | null = null
   let asrError = fileSize(paths.asr) > 0 ? '' : missingModelMessage(paths.asr)
   let vadError = ''
+  let asrFailed = fileSize(paths.asr) === 0
+  let vadFailed = false
   let disposed = false
   let asrQueue: Promise<unknown> = Promise.resolve()
   let vadQueue: Promise<unknown> = Promise.resolve()
+  const lastBroadcastError: { asr?: string; vad?: string } = {}
 
-  const reportError = (kind: 'asr' | 'vad', error: unknown): void => {
-    const message = error instanceof Error ? error.message : String(error)
+  const setModelError = (kind: 'asr' | 'vad', message: string, broadcast = true): void => {
     if (kind === 'asr') asrError = message
     else vadError = message
-    options.broadcast('asr-error', { kind, message })
+    if (broadcast && lastBroadcastError[kind] !== message) {
+      lastBroadcastError[kind] = message
+      options.broadcast('asr-error', { kind, message })
+    }
+  }
+
+  const reportError = (kind: 'asr' | 'vad', error: unknown): void => {
+    setModelError(kind, error instanceof Error ? error.message : String(error), true)
+  }
+
+  const clearError = (kind: 'asr' | 'vad'): void => {
+    if (kind === 'asr') asrError = ''
+    else vadError = ''
+    lastBroadcastError[kind] = undefined
   }
 
   const ensureAsrModel = async (): Promise<LocalAsrModel | null> => {
     if (asrModel) return asrModel
     if (disposed) return null
     if (!paths.asr || fileSize(paths.asr) === 0) {
+      asrFailed = true
       asrError = missingModelMessage(paths.asr)
       return null
     }
+    // A failed verification/load is sticky until retryModel() explicitly clears it.
+    if (asrFailed && !asrLoading) return null
     if (!asrLoading) {
-      asrLoading = loadAsr(paths.asr)
-        .then((loaded) => {
-          if (!loaded.roles.includes('asr')) throw new Error('本地模型不包含 ASR 能力')
-          if (loaded.capabilities.nativeSampleRate !== SAMPLE_RATE) throw new Error('本地模型采样率不是 16 kHz')
-          if (loaded.capabilities.maxAudioMs < 12000) throw new Error('本地模型不支持当前 12 秒会议分段')
-          if (disposed) {
-            loaded.dispose()
+      asrLoading = (async (): Promise<LocalAsrModel | null> => {
+        if (verifyAsrModel) {
+          const problem = await verifyAsrModel(paths.asr)
+          if (problem) {
+            reportError('asr', new Error(problem))
+            asrFailed = true
             return null
           }
-          asrModel = loaded
-          asrError = ''
-          options.broadcast('asr-ready', { kind: 'asr', engine: LOCAL_ENGINE, model: LOCAL_ASR_MODEL })
-          return loaded
-        })
+        }
+        if (disposed) return null
+        const loaded = await loadAsr(paths.asr)
+        if (!loaded.roles.includes('asr')) throw new Error('本地模型不包含 ASR 能力')
+        if (loaded.capabilities.nativeSampleRate !== SAMPLE_RATE) throw new Error('本地模型采样率不是 16 kHz')
+        if (loaded.capabilities.maxAudioMs < 12000) throw new Error('本地模型不支持当前 12 秒会议分段')
+        if (disposed) {
+          loaded.dispose()
+          return null
+        }
+        asrModel = loaded
+        asrFailed = false
+        clearError('asr')
+        options.broadcast('asr-ready', { kind: 'asr', engine: LOCAL_ENGINE, model: LOCAL_ASR_MODEL })
+        return loaded
+      })()
         .catch((error: unknown) => {
-          reportError('asr', error)
+          const detail = error instanceof Error ? error.message : String(error)
+          reportError('asr', new Error(/本地.*模型/.test(detail) ? detail : `本地识别模型加载失败：${detail}`))
+          asrFailed = true
           return null
         })
         .finally(() => {
@@ -196,21 +284,39 @@ export function createAsrRuntime(
 
   const ensureVadModel = async (): Promise<LocalVadModel | null> => {
     if (vadModel) return vadModel
-    if (disposed || !paths.vad || fileSize(paths.vad) === 0) return null
+    if (disposed) return null
+    if (!paths.vad || fileSize(paths.vad) === 0) {
+      vadFailed = true
+      if (!vadError) vadError = missingVadModelMessage(paths.vad)
+      return null
+    }
+    if (vadFailed && !vadLoading) return null
     if (!vadLoading) {
-      vadLoading = loadVad(paths.vad)
-        .then((loaded) => {
-          if (disposed) {
-            loaded.dispose()
+      vadLoading = (async (): Promise<LocalVadModel | null> => {
+        if (verifyVadModel) {
+          const problem = await verifyVadModel(paths.vad)
+          if (problem) {
+            reportError('vad', new Error(problem))
+            vadFailed = true
             return null
           }
-          vadModel = loaded
-          vadError = ''
-          options.broadcast('asr-ready', { kind: 'vad', engine: LOCAL_ENGINE, model: LOCAL_VAD_MODEL })
-          return loaded
-        })
+        }
+        if (disposed) return null
+        const loaded = await loadVad(paths.vad)
+        if (disposed) {
+          loaded.dispose()
+          return null
+        }
+        vadModel = loaded
+        vadFailed = false
+        clearError('vad')
+        options.broadcast('asr-ready', { kind: 'vad', engine: LOCAL_ENGINE, model: LOCAL_VAD_MODEL })
+        return loaded
+      })()
         .catch((error: unknown) => {
-          reportError('vad', error)
+          const detail = error instanceof Error ? error.message : String(error)
+          reportError('vad', new Error(/本地.*模型/.test(detail) ? detail : `本地 VAD 模型加载失败：${detail}`))
+          vadFailed = true
           return null
         })
         .finally(() => {
@@ -248,7 +354,7 @@ export function createAsrRuntime(
       itn: options.senseITN() ? 'on' : 'off',
     }))
     if (asrError) {
-      asrError = ''
+      clearError('asr')
       options.broadcast('asr-ready', { kind: 'asr', engine: LOCAL_ENGINE, model: LOCAL_ASR_MODEL, recovered: true })
     }
     return result.text.trim()
@@ -440,9 +546,15 @@ export function createAsrRuntime(
         detectSessions.set(sessionId, current)
       }
       current.lastUse = now()
-      const result = await enqueueVad(() => current!.session.streamFeed(samples))
-      const probability = result.probs.at(-1) ?? 0
-      return { isSpeech: probability >= 0.35, available: true }
+      try {
+        const result = await enqueueVad(() => current!.session.streamFeed(samples))
+        const probability = result.probs.at(-1) ?? 0
+        return { isSpeech: probability >= 0.35, available: true }
+      } catch (error) {
+        reportError('vad', error)
+        resetDetect(sessionId)
+        return { isSpeech: false, available: false }
+      }
     },
     reset: (sessionId) => {
       segments.delete(sessionId)
@@ -482,6 +594,7 @@ export function createAsrRuntime(
           repo: LOCAL_ENGINE,
           ready: asrModel !== null,
           loaded: asrModel !== null,
+          loading: asrLoading !== null,
           files: [{ name: LOCAL_ASR_MODEL, exists: asrSize > 0, size: asrSize }],
           arch: asrModel?.arch,
           variant: asrModel?.variant,
@@ -492,6 +605,7 @@ export function createAsrRuntime(
           repo: LOCAL_ENGINE,
           ready: vadModel !== null,
           loaded: vadModel !== null,
+          loading: vadLoading !== null,
           size: vadSize,
           error: vadError || undefined,
         },
@@ -509,9 +623,10 @@ export function createAsrRuntime(
           await asrQueue
           previous?.dispose()
         }
-        asrError = ''
+        clearError('asr')
+        asrFailed = false
         const loaded = await ensureAsrModel()
-        if (!loaded && asrError) options.broadcast('asr-error', { kind, message: asrError })
+        if (!loaded && asrError) setModelError('asr', asrError, true)
         return loaded !== null
       }
       if (reload) {
@@ -522,12 +637,10 @@ export function createAsrRuntime(
         await vadQueue
         previous?.dispose()
       }
-      vadError = ''
+      clearError('vad')
+      vadFailed = false
       const loaded = await ensureVadModel()
-      if (!loaded) {
-        vadError = `未找到或无法加载本地 VAD 模型：${paths.vad || LOCAL_VAD_MODEL}`
-        options.broadcast('asr-error', { kind, message: vadError })
-      }
+      if (!loaded && vadError) setModelError('vad', vadError, true)
       return loaded !== null
     },
   }

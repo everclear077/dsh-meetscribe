@@ -34,7 +34,7 @@ function RecordingStatus(): ReactNode {
     ? '正在准备默认麦克风'
     : recording
       ? hasSound ? '检测到有声音' : '正在聆听'
-      : state.current?.status === 'paused' ? '记录已暂停' : '等待继续'
+      : state.current?.status === 'paused' ? '记录已暂停' : state.current?.status === 'completed' ? '会议已结束' : '等待继续'
   return <div className={`ms-recording-status ${recording ? 'is-active' : ''} ${hasSound ? 'has-sound' : ''}`} title="使用系统默认麦克风">
     <div className="ms-voice-wave" role="img" aria-label={label}>
       {WAVE_SHAPE.map((weight, index) => <i key={index} style={{ height: `${4 + (recording ? state.audioLevel : 0) * weight * 30}px` }} />)}
@@ -47,11 +47,28 @@ function RecordingStatus(): ReactNode {
 function Transcript(): ReactNode {
   const { current, pending } = useMeetings()
   const [raw, setRaw] = useState(false)
+  const [follow, setFollow] = useState(true)
   const bottom = useRef<HTMLDivElement>(null)
-  useEffect(() => { bottom.current?.scrollIntoView({ block: 'nearest' }) }, [current?.segments.length, pending])
-  if (!current || (current.segments.length === 0 && !pending)) return <div className="ms-transcript"><div className="ms-empty"><strong>{current?.status === 'recording' ? '说点什么，文字会出现在这里' : current?.status === 'paused' ? '记录已暂停' : current ? '准备继续记录' : '正在准备会议'}</strong><small>{current?.status === 'recording' ? '整句结束后自动定稿，原始文本会保留。' : '点击“继续”即可使用默认麦克风记录。'}</small></div></div>
+  useEffect(() => { if (follow) bottom.current?.scrollIntoView({ block: 'nearest' }) }, [current?.segments.length, pending, follow])
+  if (!current || (current.segments.length === 0 && !pending)) {
+    const title = current?.status === 'recording'
+      ? '说点什么，文字会出现在这里'
+      : current?.status === 'paused'
+        ? '记录已暂停'
+        : current?.status === 'completed'
+          ? '会议已结束'
+          : current ? '尚未开始记录' : '正在准备会议'
+    const hint = current?.status === 'recording'
+      ? '整句结束后自动定稿，原始文本会保留。'
+      : current?.status === 'completed'
+        ? '逐字稿已保存在本机，可在“会议信息”或“纪要文件”中继续处理。'
+        : current?.status === 'paused'
+          ? '点击“继续”即可使用默认麦克风记录。'
+          : '点击录音按钮开始记录默认麦克风。'
+    return <div className="ms-transcript"><div className="ms-empty"><strong>{title}</strong><small>{hint}</small></div></div>
+  }
   return <div className="ms-transcript" aria-live="polite">
-    <div className="ms-row ms-transcript-tools"><span>逐字记录</span><button className="ms-text-button" onClick={() => setRaw(!raw)}>{raw ? '显示清理文本' : '查看原始逐字稿'}</button></div>
+    <div className="ms-row ms-transcript-tools"><span>逐字记录</span><span className="ms-spacer" /><button type="button" className="ms-text-button" aria-pressed={follow} onClick={() => setFollow(!follow)}>{follow ? '自动跟随：开' : '自动跟随：关'}</button><button type="button" className="ms-text-button" onClick={() => setRaw(!raw)}>{raw ? '显示清理文本' : '查看原始逐字稿'}</button></div>
     {current.segments.map((segment) => {
       const speaker = current.speakers.find((item) => item.id === segment.speakerId)
       return <div className="ms-segment" key={segment.id} style={{ '--speaker': speaker?.color || '#718094' } as React.CSSProperties}>
@@ -93,7 +110,10 @@ function Files(): ReactNode {
   const [preview, setPreview] = useState<DocumentPreviewTarget | null>(null)
   return <div className="ms-detail"><section className="ms-section"><h3>Word 会议纪要</h3>
     {!current?.generatedFiles.length && <div className="ms-empty"><strong>还没有生成文件</strong><small>暂停录音后点击“生成纪要”会将逐字稿发送给所选纪要模型；也可点击对话图标先创建草稿。</small></div>}
-    {[...(current?.generatedFiles ?? [])].reverse().map((file) => <div className="ms-file" key={file.version}><span className="ms-file-icon">W</span><div className="ms-file-info"><strong>{current!.title} · 第 {file.version} 版</strong><small>{new Date(file.createdAt).toLocaleString('zh-CN')}</small></div><button type="button" className="ms-action" aria-label={`在 DSH 中打开 ${current!.title} 第 ${file.version} 版`} onClick={() => setPreview({ meetingId: current!.id, version: file.version, fileName: `${current!.title}-纪要-v${file.version}.docx` })}><Icon name="file" />打开</button></div>)}
+    {[...(current?.generatedFiles ?? [])].reverse().map((file) => {
+      const fileName = file.path ? file.path.split(/[\\/]/).pop() || `${current!.title}-纪要-v${file.version}.docx` : `${current!.title}-纪要-v${file.version}.docx`
+      return <div className="ms-file" key={file.version}><span className="ms-file-icon">W</span><div className="ms-file-info"><strong>{current!.title} · 第 {file.version} 版</strong><small>{new Date(file.createdAt).toLocaleString('zh-CN')}</small></div><button type="button" className="ms-action" aria-label={`在 DSH 中打开 ${current!.title} 第 ${file.version} 版`} onClick={() => setPreview({ meetingId: current!.id, version: file.version, fileName })}><Icon name="file" />打开</button></div>
+    })}
   </section>{preview && <DocumentPreview target={preview} onClose={() => setPreview(null)} />}</div>
 }
 
@@ -115,11 +135,11 @@ function History(): ReactNode {
       {!confirmingClear && <button className="ms-action" onClick={() => void meetings.create()} disabled={state.busy || state.current?.status === 'recording'}>新建会议</button>}
     </div>
     {state.meetings.length === 0 && <div className="ms-empty">还没有会议记录</div>}
-    {state.meetings.map((meeting) => <button className="ms-history-item" key={meeting.id} onClick={() => void meetings.select(meeting.id)}><strong>{meeting.title}</strong><small>{meeting.segments?.length ?? 0} 段 · {new Date(meeting.updatedAt).toLocaleDateString('zh-CN')}</small></button>)}
+    {state.meetings.map((meeting) => <button className="ms-history-item" key={meeting.id} disabled={state.busy} onClick={() => void meetings.select(meeting.id)}><strong>{meeting.title}</strong><small>{meeting.segmentCount} 段 · {new Date(meeting.updatedAt).toLocaleDateString('zh-CN')}</small></button>)}
   </section></div>
 }
 
-function MeetingView({ panel = false }: { panel?: boolean }): ReactNode {
+function MeetingView({ panel = false, onOpenSidebar }: { panel?: boolean; onOpenSidebar?: () => void }): ReactNode {
   const state = useMeetings()
   const [note, setNote] = useState('')
   const current = state.current
@@ -127,8 +147,11 @@ function MeetingView({ panel = false }: { panel?: boolean }): ReactNode {
   const transcriptVisible = (!state.expanded && !panel) || state.tab === 'transcript'
   const canClear = !!current && (current.segments.length > 0 || current.speakers.length > 0 || !!state.pending)
   const submitNote = (event: FormEvent): void => { event.preventDefault(); void meetings.note(note); setNote('') }
-  const statusLabel = state.busy ? '正在准备' : recording ? '正在记录' : current?.status === 'paused' ? '已暂停' : current?.status === 'completed' ? '已结束' : '本地识别'
+  const completed = current?.status === 'completed'
+  const statusLabel = state.busy ? '正在准备' : recording ? '正在记录' : current?.status === 'paused' ? '已暂停' : completed ? '已结束' : '本地识别'
   const statusClass = state.busy ? 'is-busy' : recording ? 'is-live' : current?.status === 'paused' ? 'is-paused' : 'is-ready'
+  const recordLabel = state.busy ? '请稍候' : completed ? '会议已结束' : recording ? '暂停' : current?.status === 'paused' ? '继续' : '开始'
+  const recordTitle = state.busy ? '正在准备默认麦克风' : completed ? '会议已结束，请在历史会议中新建会议后开始记录' : recording ? '暂停录音' : current?.status === 'paused' ? '继续录音' : '开始录音'
   if (!panel && !state.open) return null
   if (!panel && state.minimized) return <div className="ms-root ms-float ms-minimized" role="dialog" aria-label="MeetScribe 已最小化">
     <header className="ms-header">
@@ -142,11 +165,13 @@ function MeetingView({ panel = false }: { panel?: boolean }): ReactNode {
   return <div className={`ms-root ${panel ? 'ms-panel' : `ms-float ${state.expanded ? 'ms-expanded' : ''}`}`} role={panel ? undefined : 'dialog'} aria-label="MeetScribe 会议记录">
     <header className="ms-header"><div className="ms-brand" title={current?.title || 'MeetScribe'}><Mark /><span>{current?.title || 'MeetScribe'}</span></div><span className={`ms-live ${statusClass}`} role="img" aria-label={statusLabel} title={statusLabel} /><span className="ms-spacer" />
       <div className="ms-header-actions">
-        <button className="ms-icon ms-record-control" aria-label={state.busy ? '请稍候' : recording ? '暂停' : '继续'} title={state.busy ? '正在准备默认麦克风' : recording ? '暂停录音' : '继续录音'} onClick={meetings.toggleRecording} disabled={state.busy || !current}><Icon name={recording ? 'pause' : 'play'} /></button>
+        <button className="ms-icon ms-record-control" aria-label={recordLabel} title={recordTitle} onClick={meetings.toggleRecording} disabled={state.busy || !current || completed}><Icon name={recording ? 'pause' : 'play'} /></button>
+        {(recording || current?.status === 'paused') && <button className="ms-icon ms-finish-control" aria-label="结束会议" title="结束会议并保存逐字稿" onClick={() => void meetings.finish()} disabled={state.busy}><Icon name="stop" /></button>}
         <button className="ms-icon ms-clear-control" aria-label="清空" title="清空当前逐字稿" onClick={() => void meetings.clear()} disabled={state.busy || !canClear}><Icon name="clear" /></button>
         <button className="ms-icon" aria-label="在 DSH 对话中整理" title="将完整逐字稿和纪要要求放入 DSH 对话，检查后再发送" onClick={() => void meetings.openInConversation()} disabled={!current?.segments.length || state.busy || recording}><Icon name="chat" /></button>
         <button className="ms-icon" aria-label="生成纪要" title={state.generating ? '正在后台生成 Word，可在独立工作台查看进度' : '后台生成 Word 会议纪要'} aria-busy={state.generating} onClick={() => void meetings.generate()} disabled={!current?.segments.length || state.generating || state.busy || recording}><Icon name="file" /></button>
         <span className="ms-header-divider" />
+        {!panel && onOpenSidebar && <button className="ms-icon ms-sidebar-control" aria-label="在右侧栏打开" title="在右侧栏打开会议记录面板" onClick={onOpenSidebar}><Icon name="sidebar" /></button>}
         {!panel && <button className="ms-icon" title="最小化" onClick={meetings.minimize}><Icon name="minimize" /></button>}
         {!panel && <button className="ms-icon" title={state.expanded ? '收起详情' : '展开详情'} onClick={meetings.expand}><Icon name={state.expanded ? 'collapse' : 'expand'} /></button>}
         {!panel && <button className="ms-icon" title="关闭浮窗" onClick={meetings.close}><Icon name="close" /></button>}
@@ -162,7 +187,7 @@ function MeetingView({ panel = false }: { panel?: boolean }): ReactNode {
   </div>
 }
 
-export function MeetingApp({ panel = false }: { panel?: boolean }): ReactNode {
+export function MeetingApp({ panel = false, onOpenSidebar }: { panel?: boolean; onOpenSidebar?: () => void }): ReactNode {
   if (panel || typeof document === 'undefined') return <MeetingView panel={panel} />
-  return createPortal(<MeetingView />, document.body)
+  return createPortal(<MeetingView onOpenSidebar={onOpenSidebar} />, document.body)
 }

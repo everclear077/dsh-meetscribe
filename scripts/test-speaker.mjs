@@ -6,4 +6,4 @@ const identifier = new SpeakerIdentifier(manager, () => {})
 if (!await identifier.prepare()) throw new Error(identifier.status().error || 'Speaker model did not load')
 const samples = new Float32Array(16000 * 2)
 for (let i = 0; i < samples.length; i++) samples[i] = Math.sin(i / 20) * 0.1
-console.log(await identifier.identify('native-smoke', samples, 0.56, 8))
+console.log(await identifier.identify('native-smoke', samples, 0.65, 8))

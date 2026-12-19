@@ -1,22 +1,46 @@
 import { readFile } from 'node:fs/promises'
 import { decodePcm16Wav } from './smoke-local-asr.mjs'
 
-const baseUrl = (process.argv[2] || process.env.MEETSCRIBE_URL || '').replace(/\/+$/, '')
-const wavPath = process.argv[3]
-if (!baseUrl || !wavPath) throw new Error('Usage: node scripts/smoke-harness-asr.mjs <http://127.0.0.1:port> <16k-mono-pcm16.wav>')
+const positional = []
+let cookie = process.env.MEETSCRIBE_COOKIE || ''
+let authorization = process.env.MEETSCRIBE_AUTHORIZATION || ''
+for (let index = 2; index < process.argv.length; index++) {
+  const argument = process.argv[index]
+  if (argument === '--cookie') { cookie = process.argv[++index] || ''; continue }
+  if (argument === '--authorization') { authorization = process.argv[++index] || ''; continue }
+  if (argument === '--help' || argument === '-h') {
+    console.log('Usage: node scripts/smoke-harness-asr.mjs <http://127.0.0.1:port> <16k-mono-pcm16.wav> [--cookie "name=value"] [--authorization "Bearer ..."]')
+    process.exit(0)
+  }
+  positional.push(argument)
+}
+const baseUrl = (positional[0] || process.env.MEETSCRIBE_URL || '').replace(/\/+$/, '')
+const wavPath = positional[1]
+if (!baseUrl || !wavPath) {
+  throw new Error('Usage: node scripts/smoke-harness-asr.mjs <http://127.0.0.1:port> <16k-mono-pcm16.wav> [--cookie "name=value"] [--authorization "Bearer ..."]')
+}
 const endpoint = `${baseUrl}/meetscribe`
+const authHeaders = {}
+if (cookie) authHeaders.cookie = cookie.replace(/^cookie:\s*/i, '')
+if (authorization) authHeaders.authorization = authorization.replace(/^authorization:\s*/i, '')
 let meetingId = ''
+let streamToken = ''
 
 async function request(path, options = {}) {
   const response = await fetch(`${endpoint}${path}`, {
     ...options,
-    headers: { origin: baseUrl, ...options.headers },
+    headers: { origin: baseUrl, ...authHeaders, ...options.headers },
     signal: AbortSignal.timeout(120000),
   })
   const text = await response.text()
   let body
   try { body = JSON.parse(text) } catch { body = text }
-  if (!response.ok) throw new Error(`${options.method || 'GET'} ${path} -> ${response.status}: ${text}`)
+  if (!response.ok) {
+    const authHint = response.status === 401 || /未授权|认证|登录|鉴权/.test(text)
+      ? '\nThe Host route requires authentication. Pass --cookie "<name=value>" (the owner/session cookie from the running desktop session) or set MEETSCRIBE_COOKIE; an Authorization header can be supplied with --authorization.'
+      : ''
+    throw new Error(`${options.method || 'GET'} ${path} -> ${response.status}: ${text}${authHint}`)
+  }
   return body
 }
 
@@ -27,10 +51,12 @@ try {
     body: JSON.stringify({ title: '本地 合成音频验证（自动清理）' }),
   })
   meetingId = created.id
-  await request(`/meetings/${encodeURIComponent(meetingId)}/start`, { method: 'POST' })
+  const started = await request(`/meetings/${encodeURIComponent(meetingId)}/start`, { method: 'POST' })
+  streamToken = typeof started.streamToken === 'string' ? started.streamToken : ''
+  if (!streamToken) throw new Error('Host did not return a stream token from /start; update the plugin before running this smoke script')
   const pcm = decodePcm16Wav(await readFile(wavPath))
   const startedAt = performance.now()
-  const asrPath = (final, offset) => `/asr?sessionId=${encodeURIComponent(meetingId)}&epoch=0&offset=${offset}&final=${final ? 1 : 0}&source=microphone`
+  const asrPath = (final, offset) => `/asr?sessionId=${encodeURIComponent(meetingId)}&epoch=0&offset=${offset}&final=${final ? 1 : 0}&source=microphone&stream=${encodeURIComponent(streamToken)}`
   const postPcm = (final, offset, samples) => request(asrPath(final, offset), {
     method: 'POST',
     headers: { 'content-type': 'application/octet-stream' },

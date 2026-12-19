@@ -1,4 +1,4 @@
-import type { Meeting } from './types.ts'
+import type { GeneratedFile } from './types.ts'
 
 export type MinutesSort = 'created-desc' | 'created-asc' | 'name-asc' | 'name-desc'
 
@@ -12,11 +12,17 @@ export interface MinutesDocument {
   createdAt: string
 }
 
+interface MinutesSource {
+  id: string
+  title: string
+  generatedFiles?: GeneratedFile[]
+}
+
 function fileName(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).at(-1) || '会议纪要.docx'
 }
 
-export function collectMinutesDocuments(meetings: Meeting[]): MinutesDocument[] {
+export function collectMinutesDocuments(meetings: MinutesSource[]): MinutesDocument[] {
   return meetings.flatMap((meeting) => (meeting.generatedFiles ?? []).map((file) => ({
     key: `${meeting.id}:${file.version}`,
     meetingId: meeting.id,

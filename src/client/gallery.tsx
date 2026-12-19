@@ -24,14 +24,14 @@ const meeting: Meeting = {
   ],
   vocabulary: [],
   generatedFiles: [
-    { path: 'C:\\Users\\you\\Documents\\MeetScribe\\MeetScribe 产品评审会-v2.docx', version: 2, createdAt: now },
-    { path: 'C:\\Users\\you\\Documents\\MeetScribe\\MeetScribe 产品评审会-v1.docx', version: 1, createdAt: '2026-11-20T09:00:00.000Z' },
+    { path: '%USERPROFILE%\\Documents\\MeetScribe\\MeetScribe 产品评审会-a1b2c3d4-纪要-v2.docx', version: 2, createdAt: now },
+    { path: '%USERPROFILE%\\Documents\\MeetScribe\\MeetScribe 产品评审会-v1.docx', version: 1, createdAt: '2026-11-20T09:00:00.000Z' },
   ],
 }
 const weekly: Meeting = {
   ...meeting,
   id: 'weekly', title: '十一月研发周会', createdAt: '2026-11-19T01:00:00.000Z', updatedAt: '2026-11-19T01:00:00.000Z', speakers: [], segments: [],
-  generatedFiles: [{ path: 'C:\\Users\\you\\Documents\\MeetScribe\\十一月研发周会-v1.docx', version: 1, createdAt: '2026-11-19T01:00:00.000Z' }],
+  generatedFiles: [{ path: '%USERPROFILE%\\Documents\\MeetScribe\\十一月研发周会-v1.docx', version: 1, createdAt: '2026-11-19T01:00:00.000Z' }],
 }
 
 const previewTask: MinutesTask = {
@@ -51,7 +51,7 @@ function previewTasks(): MinutesTask[] {
   return []
 }
 
-let previewSettings = { ...DEFAULT_SETTINGS, outputDir: 'C:\\Users\\you\\Documents\\MeetScribe' }
+let previewSettings = { ...DEFAULT_SETTINGS, outputDir: '%USERPROFILE%\\Documents\\MeetScribe' }
 const previewMinutesModels = {
   current: { provider: 'synthetic', model: 'minutes-reasoning', reasoningEffort: 'standard' },
   options: [

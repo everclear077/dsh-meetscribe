@@ -13,7 +13,7 @@ export {
   sanitizeLlmJsonResponse,
   validateMinutes,
 } from "./json.js";
-export { MINUTES_SYSTEM_PROMPT, buildMinutesPrompt } from "./prompt.js";
+export { MINUTES_SYSTEM_PROMPT, MINUTES_USER_INSTRUCTIONS, buildMinutesPrompt, buildMinutesUserMessage } from "./prompt.js";
 export { MINUTES_JSON_SCHEMA } from "./schema.js";
 export type {
   ActionItem,

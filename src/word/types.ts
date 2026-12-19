@@ -16,6 +16,7 @@ export interface MeetingMetadata {
   absentees: string[];
   project: string;
   confidentiality: string;
+  notes: string;
 }
 
 export interface DiscussionItem {

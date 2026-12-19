@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import type { Meeting, MinutesProgressUpdate, MinutesTask } from '../shared/types.ts'
 
-type MinutesOperation = (report: (update: MinutesProgressUpdate) => void) => Promise<Meeting>
+type MinutesOperation = (report: (update: MinutesProgressUpdate) => void, signal: AbortSignal) => Promise<Meeting>
 
 /** Host-owned generation tasks survive floating-window close and browser view switches. */
 export class MinutesTaskManager {
   private readonly tasks = new Map<string, MinutesTask>()
+  private readonly controllers = new Map<string, AbortController>()
   private readonly activeByMeeting = new Map<string, string>()
   private readonly listeners = new Set<(task: MinutesTask) => void>()
 
@@ -37,6 +38,25 @@ export class MinutesTaskManager {
     }
   }
 
+  /** Abort one running task and mark it failed. Returns whether a task was active. */
+  cancel(meetingId: string, reason = '已取消生成'): boolean {
+    const id = this.activeByMeeting.get(meetingId)
+    const task = id ? this.tasks.get(id) : undefined
+    if (!task || task.status !== 'running') return false
+    const controller = this.controllers.get(task.id)
+    this.update(task, { status: 'failed', error: reason })
+    controller?.abort(new Error(reason))
+    return true
+  }
+
+  /** Abort every running task when the plugin is disposed. */
+  dispose(): void {
+    for (const controller of this.controllers.values()) {
+      controller.abort(new Error('插件已停止'))
+    }
+    this.controllers.clear()
+  }
+
   start(meeting: Pick<Meeting, 'id' | 'title'>, operation: MinutesOperation): MinutesTask {
     const active = this.active(meeting.id)
     if (active) return active
@@ -58,12 +78,14 @@ export class MinutesTaskManager {
     }
     this.tasks.set(task.id, task)
     this.activeByMeeting.set(meeting.id, task.id)
+    const controller = new AbortController()
+    this.controllers.set(task.id, controller)
     this.emit(task)
-    void this.run(task.id, operation)
+    void this.run(task.id, operation, controller)
     return { ...task }
   }
 
-  private async run(taskId: string, operation: MinutesOperation): Promise<void> {
+  private async run(taskId: string, operation: MinutesOperation, controller: AbortController): Promise<void> {
     try {
       const generated = await operation((update) => {
         const task = this.tasks.get(taskId)
@@ -74,9 +96,9 @@ export class MinutesTaskManager {
           receivedChars: update.receivedChars ?? task.receivedChars,
           reasoningChars: update.reasoningChars ?? task.reasoningChars,
         })
-      })
+      }, controller.signal)
       const task = this.tasks.get(taskId)
-      if (!task) return
+      if (!task || task.status !== 'running') return
       this.update(task, {
         status: 'completed',
         stage: 'completed',
@@ -86,12 +108,13 @@ export class MinutesTaskManager {
       })
     } catch (error) {
       const task = this.tasks.get(taskId)
-      if (!task) return
+      if (!task || task.status !== 'running') return
       this.update(task, {
         status: 'failed',
-        error: error instanceof Error ? error.message : String(error),
+        error: error instanceof Error ? error.message || error.name : String(error),
       })
     } finally {
+      this.controllers.delete(taskId)
       const task = this.tasks.get(taskId)
       if (task && this.activeByMeeting.get(task.meetingId) === task.id) this.activeByMeeting.delete(task.meetingId)
       this.prune()
@@ -105,7 +128,13 @@ export class MinutesTaskManager {
 
   private emit(task: MinutesTask): void {
     const snapshot = { ...task }
-    for (const listener of this.listeners) listener(snapshot)
+    for (const listener of this.listeners) {
+      try {
+        listener(snapshot)
+      } catch (error) {
+        console.error('[dsh-meetscribe] Minutes task listener failed:', error)
+      }
+    }
   }
 
   private prune(): void {

@@ -186,7 +186,7 @@ const docxPath = resolve(outputDirectory, "meeting-minutes-sample.docx");
 const jsonPath = resolve(outputDirectory, "meeting-minutes-sample.json");
 
 await mkdir(outputDirectory, { recursive: true });
-await generateMinutesDocx(validated.data, docxPath);
+await generateMinutesDocx(validated.data, docxPath, { overwrite: true });
 await writeFile(jsonPath, `${buildMinutesJson(validated.data)}\n`, "utf8");
 
 console.log(`Word sample: ${docxPath}`);

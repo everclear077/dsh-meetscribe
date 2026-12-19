@@ -1,12 +1,13 @@
 const nullableString = { type: ["string", "null"] } as const;
-const stringArray = { type: "array", items: { type: "string" } } as const;
+const stringItem = { type: "string", minLength: 1, pattern: "\\S" } as const;
+const stringArray = { type: ["array", "null"], items: stringItem } as const;
 const nullableStringArray = {
   type: ["array", "null"],
-  items: { type: "string" },
+  items: stringItem,
 } as const;
 const sourceSegments = {
-  type: "array",
-  items: { type: "string", minLength: 1 },
+  type: ["array", "null"],
+  items: stringItem,
   description: "逐字稿中实际存在的 segmentId，按原值保留，不得编造。",
 } as const;
 
@@ -34,18 +35,19 @@ export const MINUTES_JSON_SCHEMA = {
         absentees: nullableStringArray,
         project: nullableString,
         confidentiality: nullableString,
+        notes: nullableString,
       },
     },
     agenda: stringArray,
     discussion: {
-      type: "array",
+      type: ["array", "null"],
       items: {
         type: "object",
         additionalProperties: false,
         required: ["topic", "content"],
         properties: {
-          topic: { type: "string", minLength: 1 },
-          content: { type: "string", minLength: 1 },
+          topic: { type: "string", minLength: 1, pattern: "\\S" },
+          content: { type: "string", minLength: 1, pattern: "\\S" },
           speaker: nullableString,
           keyPoints: stringArray,
           sourceSegmentIds: sourceSegments,
@@ -53,25 +55,25 @@ export const MINUTES_JSON_SCHEMA = {
       },
     },
     decisions: {
-      type: "array",
+      type: ["array", "null"],
       items: {
         type: "object",
         additionalProperties: false,
         required: ["content"],
         properties: {
-          content: { type: "string", minLength: 1 },
+          content: { type: "string", minLength: 1, pattern: "\\S" },
           sourceSegmentIds: sourceSegments,
         },
       },
     },
     actionItems: {
-      type: "array",
+      type: ["array", "null"],
       items: {
         type: "object",
         additionalProperties: false,
         required: ["task"],
         properties: {
-          task: { type: "string", minLength: 1 },
+          task: { type: "string", minLength: 1, pattern: "\\S" },
           owner: nullableString,
           collaborators: nullableStringArray,
           due: nullableString,
@@ -82,13 +84,13 @@ export const MINUTES_JSON_SCHEMA = {
       },
     },
     openIssues: {
-      type: "array",
+      type: ["array", "null"],
       items: {
         type: "object",
         additionalProperties: false,
         required: ["issue"],
         properties: {
-          issue: { type: "string", minLength: 1 },
+          issue: { type: "string", minLength: 1, pattern: "\\S" },
           detail: nullableString,
           sourceSegmentIds: sourceSegments,
         },

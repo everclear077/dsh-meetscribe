@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { createReadStream, createWriteStream } from 'node:fs'
+import { createReadStream, createWriteStream, type WriteStream } from 'node:fs'
 import { mkdir, rename, stat, unlink } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { Readable } from 'node:stream'
@@ -14,6 +14,9 @@ const ALLOWED_HOSTS = new Set([
   'hf-mirror.com',
 ])
 const MAX_REDIRECTS = 6
+export const DEFAULT_DOWNLOAD_IDLE_TIMEOUT_MS = 120000
+export const DOWNLOAD_CANCELLED_MESSAGE = '模型下载已取消'
+export const DOWNLOAD_TIMEOUT_MESSAGE = '模型下载超时：长时间没有收到数据'
 
 export type EnsureUrlFileResult = 'cached' | 'downloaded'
 
@@ -68,6 +71,7 @@ async function fetchAllowed(
 /**
  * Download a pinned public model asset without executing downloaded content.
  * Existing files are replaced only after the new file passes size and SHA-256 checks.
+ * An idle timeout and an external AbortSignal both abort the transfer cleanly.
  */
 export async function ensureUrlFile(options: {
   url: string
@@ -76,6 +80,7 @@ export async function ensureUrlFile(options: {
   expectedSize?: number
   onProgress?: (percent: number) => void
   signal?: AbortSignal
+  idleTimeoutMs?: number
   fetcher?: typeof fetch
 }): Promise<EnsureUrlFileResult> {
   if (!allowedUrl(options.url)) throw new Error('模型下载地址不在允许列表中')
@@ -89,35 +94,96 @@ export async function ensureUrlFile(options: {
     options.onProgress?.(100)
     return 'cached'
   }
+  if (options.signal?.aborted) throw new Error(DOWNLOAD_CANCELLED_MESSAGE)
 
   await mkdir(dirname(options.path), { recursive: true })
   const suffix = `${process.pid}-${randomUUID()}`
   const part = `${options.path}.${suffix}.part`
   const backup = `${options.path}.${suffix}.backup`
-  const response = await fetchAllowed(options.url, options.fetcher ?? fetch, options.signal)
-  if (!response.ok || !response.body) {
-    await response.body?.cancel().catch(() => undefined)
-    throw new Error(`模型下载失败 (HTTP ${response.status})`)
+  const idleTimeoutMs = typeof options.idleTimeoutMs === 'number' && Number.isFinite(options.idleTimeoutMs) && options.idleTimeoutMs > 0
+    ? options.idleTimeoutMs
+    : DEFAULT_DOWNLOAD_IDLE_TIMEOUT_MS
+
+  const controller = new AbortController()
+  let timedOut = false
+  let cancelled = false
+  let timer: NodeJS.Timeout | null = null
+  let sink: WriteStream | null = null
+  let reader: ReadableStreamDefaultReader<Uint8Array> | null = null
+  let movedExisting = false
+
+  const onExternalAbort = () => {
+    cancelled = true
+    controller.abort(new Error(DOWNLOAD_CANCELLED_MESSAGE))
+  }
+  if (options.signal) {
+    if (options.signal.aborted) onExternalAbort()
+    else options.signal.addEventListener('abort', onExternalAbort, { once: true })
+  }
+  const armIdle = () => {
+    if (timer) clearTimeout(timer)
+    timer = setTimeout(() => {
+      timedOut = true
+      controller.abort(new Error(DOWNLOAD_TIMEOUT_MESSAGE))
+    }, idleTimeoutMs)
+    timer.unref?.()
+  }
+  const stopIdle = () => {
+    if (timer) clearTimeout(timer)
+    timer = null
+  }
+  const translate = (error: unknown): Error => {
+    if (cancelled) return new Error(DOWNLOAD_CANCELLED_MESSAGE)
+    if (timedOut) return new Error(DOWNLOAD_TIMEOUT_MESSAGE)
+    return error instanceof Error ? error : new Error(String(error))
+  }
+  const cleanup = async (restoreExisting: boolean) => {
+    stopIdle()
+    options.signal?.removeEventListener('abort', onExternalAbort)
+    sink?.destroy()
+    await reader?.cancel().catch(() => undefined)
+    await unlink(part).catch(() => undefined)
+    if (restoreExisting && movedExisting) {
+      await rename(backup, options.path).catch(() => undefined)
+      movedExisting = false
+    }
   }
 
-  const reader = response.body.getReader()
-  const sink = createWriteStream(part, { flags: 'wx' })
-  const total = Number(response.headers.get('content-length') || options.expectedSize || 0)
-  let received = 0
-  let movedExisting = false
   try {
+    if (controller.signal.aborted) throw new Error(DOWNLOAD_CANCELLED_MESSAGE)
+    armIdle()
+    const response = await fetchAllowed(options.url, options.fetcher ?? fetch, controller.signal)
+    if (!response.ok || !response.body) {
+      await response.body?.cancel().catch(() => undefined)
+      throw new Error(`模型下载失败 (HTTP ${response.status})`)
+    }
+
+    reader = response.body.getReader()
+    sink = createWriteStream(part, { flags: 'wx' })
+    const total = Number(response.headers.get('content-length') || options.expectedSize || 0)
+    let received = 0
+    const abortPromise = new Promise<never>((_, reject) => {
+      const onAbort = () => reject(controller.signal.reason instanceof Error ? controller.signal.reason : new Error('下载已中止'))
+      if (controller.signal.aborted) onAbort()
+      else controller.signal.addEventListener('abort', onAbort, { once: true })
+    })
+    void abortPromise.catch(() => undefined)
+
     options.onProgress?.(0)
+    const activeReader = reader
     const chunks = async function* (): AsyncGenerator<Buffer> {
       for (;;) {
-        const { done, value } = await reader.read()
+        const { done, value } = await Promise.race([activeReader.read(), abortPromise])
         if (done) break
         const chunk = Buffer.from(value)
         received += chunk.length
         if (total > 0) options.onProgress?.(Math.min(99, Math.floor(received / total * 100)))
+        armIdle()
         yield chunk
       }
     }
     await pipeline(Readable.from(chunks()), sink)
+    stopIdle()
     const actual = await stat(part)
     if (options.expectedSize !== undefined && actual.size !== options.expectedSize) {
       throw new Error(`模型文件大小校验失败：期望 ${options.expectedSize}，实际 ${actual.size}`)
@@ -136,13 +202,14 @@ export async function ensureUrlFile(options: {
       throw error
     }
     if (movedExisting) await unlink(backup).catch(() => undefined)
+    movedExisting = false
+    stopIdle()
+    options.signal?.removeEventListener('abort', onExternalAbort)
     options.onProgress?.(100)
     return 'downloaded'
-  } catch (error) {
-    sink.destroy()
-    await reader.cancel().catch(() => undefined)
-    await unlink(part).catch(() => undefined)
-    if (movedExisting) await rename(backup, options.path).catch(() => undefined)
+  } catch (raw) {
+    const error = translate(raw)
+    await cleanup(true)
     throw error
   }
 }

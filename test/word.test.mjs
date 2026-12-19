@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { Document, Packer, Paragraph, TextRun } from "docx";
 import {
+  MINUTES_JSON_SCHEMA,
   MinutesValidationError,
   applyMinutesTemplate,
   buildMinutesDocx,
@@ -235,4 +236,51 @@ test("模板校验拒绝缺失内容标记、宏、外部关系和 ZIP 路径穿
   const duplicatedMarker = strFromU8(files["word/document.xml"]).replace("</w:body>", "<w:p><w:r><w:t>{{MEETSCRIBE_BODY}}</w:t></w:r></w:p></w:body>");
   await assert.rejects(validateMinutesTemplate(zipSync({ ...files, "word/document.xml": strToU8(duplicatedMarker) })), /只放置一个/);
   await assert.rejects(validateMinutesTemplate(zipSync({ ...files, "../escape.txt": strToU8("no") })), /不安全路径/);
+});
+
+
+test("sanitizeLlmJsonResponse preserves triple backticks in string values and braces in prose", () => {
+  const raw = completeMinutes();
+  raw.discussion[0].content = "示例 ```code``` 与 {brace} 内容";
+  const response = `说明 {不是 JSON}\n\`\`\`json\n${JSON.stringify(raw)}\n\`\`\`\n请查收`;
+  assert.equal(sanitizeLlmJsonResponse(response), JSON.stringify(raw));
+  const parsed = parseMinutesJson(response);
+  assert.equal(parsed.discussion[0].content, raw.discussion[0].content);
+});
+
+test("JSON schema constraints align with validator for null arrays and non-blank strings", () => {
+  const schema = MINUTES_JSON_SCHEMA;
+  assert.deepEqual(schema.properties.agenda.type, ["array", "null"]);
+  assert.deepEqual(schema.properties.agenda.items, { type: "string", minLength: 1, pattern: "\\S" });
+  assert.equal(schema.properties.discussion.items.properties.topic.pattern, "\\S");
+  assert.deepEqual(schema.properties.discussion.items.properties.sourceSegmentIds.type, ["array", "null"]);
+  assert.deepEqual(schema.properties.discussion.items.properties.sourceSegmentIds.items, {
+    type: "string", minLength: 1, pattern: "\\S",
+  });
+  const nulls = validateMinutes({
+    metadata: { name: "白" },
+    agenda: null,
+    discussion: null,
+    decisions: null,
+    actionItems: null,
+    openIssues: null,
+  });
+  assert.equal(nulls.success, true, "null optional arrays normalize to empty arrays");
+  const blank = validateMinutes({ metadata: { name: "白" }, discussion: [{ topic: "   ", content: "x" }] });
+  assert.equal(blank.success, false, "whitespace-only required strings are rejected");
+});
+
+test("generateMinutesDocx refuses to overwrite an existing file unless explicitly requested", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "meetscribe-noclobber-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const target = join(directory, "minutes.docx");
+  await writeFile(target, "sentinel", "utf8");
+  await assert.rejects(
+    generateMinutesDocx(parseMinutesJson(JSON.stringify(completeMinutes())), target),
+    (error) => error?.code === "EEXIST",
+  );
+  assert.equal(await readFile(target, "utf8"), "sentinel");
+  await generateMinutesDocx(parseMinutesJson(JSON.stringify(completeMinutes())), target, { overwrite: true });
+  const bytes = await readFile(target);
+  assert.equal(bytes.subarray(0, 2).toString(), "PK");
 });

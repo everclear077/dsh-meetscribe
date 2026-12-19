@@ -104,6 +104,41 @@ export class SpeakerClusterer {
   get size(): number {
     return this.centroids.size
   }
+
+  has(id: string): boolean {
+    return this.centroids.has(id)
+  }
+
+  ids(): string[] {
+    return [...this.centroids.keys()]
+  }
+
+  /**
+   * Merge the voice history of `sourceId` into `targetId` after a manual
+   * speaker merge. Later segments from the source voice then match the target.
+   * Returns false when the source has no stored centroid.
+   */
+  merge(sourceId: string, targetId: string): boolean {
+    if (sourceId === targetId) return false
+    const source = this.centroids.get(sourceId)
+    if (!source) return false
+    const target = this.centroids.get(targetId)
+    this.centroids.delete(sourceId)
+    if (!target) {
+      this.centroids.set(targetId, { id: targetId, vector: source.vector, count: source.count })
+      return true
+    }
+    const total = target.count + source.count
+    if (total > 0 && target.vector.length === source.vector.length && target.vector.length > 0) {
+      const blended = new Float32Array(target.vector.length)
+      for (let i = 0; i < blended.length; i++) {
+        blended[i] = (target.vector[i] * target.count + source.vector[i] * source.count) / total
+      }
+      target.vector = normalized(blended)
+    }
+    target.count = total
+    return true
+  }
 }
 
 export function removeFillerWords(text: string): string {

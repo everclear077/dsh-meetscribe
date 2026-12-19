@@ -23,7 +23,8 @@
       "王强（客户评审）"
     ],
     "project": "MeetScribe 1.4 版本",
-    "confidentiality": "内部"
+    "confidentiality": "内部",
+    "notes": ""
   },
   "agenda": [
     "核对 1.4 版本验收结果及剩余阻塞项",

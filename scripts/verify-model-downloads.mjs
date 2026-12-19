@@ -35,8 +35,8 @@ try {
   if (!await speaker.prepare()) throw new Error(speaker.status().error || 'Speaker model did not load')
   const speakerSamples = new Float32Array(16000)
   for (let i = 0; i < speakerSamples.length; i++) speakerSamples[i] = Math.sin(i / 20) * 0.1
-  const speakerResult = await speaker.identify('model-download-smoke', speakerSamples, 0.56, 8)
-  if (!speakerResult?.speakerId || speakerResult.embedding.length === 0) throw new Error('Speaker model returned no embedding')
+  const speakerResult = await speaker.identify('model-download-smoke', speakerSamples, 0.65, 8)
+  if (!speakerResult?.speakerId || !Number.isFinite(speakerResult.confidence)) throw new Error('Speaker model returned no identification result')
   const status = runtime.modelStatus()
   console.log(JSON.stringify({
     ok: true,
@@ -48,7 +48,7 @@ try {
       inferenceCompleted: true,
     },
     vad: { ready: status.vad.ready, loaded: status.vad.loaded, decision: vadResult.isSpeech },
-    speaker: { ...speaker.status(), inferenceCompleted: true, embeddingSize: speakerResult.embedding.length },
+    speaker: { ...speaker.status(), inferenceCompleted: true, speakerId: speakerResult.speakerId, isNew: speakerResult.isNew },
   }, null, 2))
 } finally {
   runtime.dispose()

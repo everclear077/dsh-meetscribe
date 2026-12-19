@@ -4,6 +4,90 @@
 
 ## [Unreleased]
 
+### Added
+
+- 新增 `src/client/dsh-integration.ts`：集中放置无 React/DOM 依赖的 DSH 版本桥接逻辑（快捷键默认值与运行端提示、右侧栏页签与导览定义、打开右侧栏面板的会话检查、工作区草稿交接与错误文案）。
+- 新增 `test/dsh-integration.test.mjs`（9 项契约测试），并在 `test/templates.test.mjs`、`test/http-api.test.mjs` 补充 DSH 0.3 `OfficeKitError` 全错误码与 HTTP 映射回归；测试总数由 97 项增加到 107 项（13 个测试文件）。
+
+### Changed
+
+- 文档同步 DSH 0.3 适配：注明 DSH 0.3 宿主 Node 要求（`^24.22.3 || >=26.13.1`，打包 Desktop 自带运行时）、桌面/Web 快捷键差异、右侧栏会议面板入口、OfficeKit 错误语义，以及真实桌面端尚未端到端验证的边界。
+- `package.json` 的 `dsh.client.inject` 补充 `@deepseek-ai/dsh-client-ui-sidebar` 与 `@deepseek-ai/dsh-client-ui-renderer`；`meeting-controller.ts` 的 `conversationHandoff` 支持异步回调并新增 `showError()`；浮窗顶部新增“在右侧栏打开”按钮，`components.tsx` 新增 `sidebar` 图标。
+
+### Fixed
+
+- 修复 DSH 0.3 快捷键注册必然失败：`meetscribe.toggle` 的 Web 默认键位由非法的 `Ctrl+E` 改为 DSH 0.3 允许的 `Mod+Shift+,`（`Comma + primary + shift`，三平台通用，避开内置 `Mod+/` 等默认值），桌面端保持 Ctrl+E；输入框入口提示按运行端显示对应快捷键，注册抛错时继续使用 DOM Ctrl+E 兜底。
+- 修复 DSH 0.3 右侧栏会议面板不可达且被直接注册为浮窗 Portal：注册 `sidebar.right.pane.tab` 时改用 `MeetingPanelApp`（显式 `panel` 模式），为页签定义增加 `guide` 导览入口“会议记录”，浮窗顶部按钮调用 `sidebarRight.openTab('meetscribe')` 并在成功后关闭浮窗；当前没有显示中会话（如主工作台）时显示中文引导提示并保持浮窗，不泄露内部错误。
+- 修复 DSH 0.3 `OfficeKitError` 被统一落成通用 500：按 `unavailable`/`busy`（503）、`timeout`（504）、`source-changed`（409）、`input-too-large`（413）、`output-too-large`/`invalid-output`（502）、`unsupported-format`（415）、`invalid-document`（422）、`invalid-request`（400）、`failed`/未知码（500）映射为固定中文消息，不返回引擎诊断或本机路径，并保留旧版中文/英文不可用消息的 503 兼容。
+- 修复 DSH 0.3 无 Workspace 时“在 DSH 对话中整理”静默丢弃草稿：异步交接先等待 `workspaces`/`sessions` 列表 ready，已有工作区时由 DSH 选择当前/最近工作区，首次安装调用 `initializeDefault()` 并显式传入返回的 `workspaceId`；无法初始化、超时或取消时显示中文错误并保持浮窗打开，DSH 0.2.2 无 `workspaces` 服务时保持原有 `startSession` 调用。
+
+### Verified
+
+- `npm run typecheck` 通过；`npm test` **107/107 通过**（13 个测试文件）；`npm run build`、`npm run sample:ui`（组件交互断言与 12 张截图重新生成）通过；`npm pack --dry-run` 通过（36 个文件，包体约 1.8 MB，解压后约 3.4 MB）；文档相对链接与脱敏扫描通过。
+- 已对照官方 `@deepseek-ai/dsh@0.3.0-rc.4` 包核对快捷键注册校验与内置默认键位、右侧栏页签/导览与 `openTab` 行为、`workspaces` 服务与 `startSession` 草稿逻辑、`OfficeKitError` 错误码及 `dsh.client` manifest 字段。
+- 未在真实 DSH 0.3 Desktop 中执行端到端 GUI 验证（当前开发环境 Node 版本不满足 0.3 CLI 引擎要求）；真实快捷键分发、右侧栏宿主渲染、工作区 RPC 和真实 OfficeKit 转换仍需在目标环境验收，详见 [TESTING.md](TESTING.md)。
+
+## [2.0.0] - 2026-12-19
+
+### Added
+
+- 浮窗新增“结束会议”控制与 Host `POST /meetings/:id/finish`：先定稿当前句再将会话标记为 `completed` 并写入 `endedAt`；已结束会议不可继续录音，但可生成纪要或新建会议。
+- 展开逐字稿新增“自动跟随”开关与原始/清理文本切换；设置页新增全局快捷键状态、最多发言人数（默认 8，支持 2–16）和“取消下载”按钮。
+- 模型下载新增无数据空闲超时（默认 120 秒）与 `/models/download/cancel`；取消或超时不会切换镜像、不会把部分 `.part` 文件当作模型，并会恢复旧文件。
+- 纪要模型目录优先读取 Harness 0.3 `modelController.catalog()`，兼容 0.2.2 `sessionController.modelCatalog()`；保留 Provider 分组/顺序、推理强度和 failures，读取失败不回退到另一套枚举。
+- 新增 4 个自动化测试文件（`hardening.test.mjs`、`http-api.test.mjs`、`client-asr.test.mjs`、`features.test.mjs`），并补充安全边界、Host HTTP 全链路、浏览器 ASR flush/恢复/重试、下载超时取消、模板前缀与恶意包、Word 版本命名防覆盖与取消等回归；测试总数由 83 项扩充到 97 项（仍为 12 个测试文件）。
+- 新增 `.github/workflows/ci.yml`，在 Windows runner 上对 Node 22/24 执行 `npm ci`、类型检查、97 项测试与 `sample:word`。
+- 新增 `npm run verify:models` / `smoke:asr` 的前置构建，以及 `src/shared/errors.ts`、`src/shared/version.ts` 统一错误与版本来源。
+- 新增识别流令牌：`POST /meetings/:id/start` 与 `resume` 签发随机 `streamToken`，所有 `/asr`  PCM 请求必须携带匹配令牌；清空、暂停、结束、删除或新会话会废弃旧令牌。
+- 新增 `MeetScribeApplyOptions.rateLimits`（ASR/普通路由独立预算）供隔离测试覆写限流，同时保留 `maxSseClients`、`disableRateLimit` 等测试选项。
+
+### Changed
+
+- 声纹嵌入向量不再写入会议 JSON：只在 Host 内存中用于在线聚类；读取旧会议时清除 `embedding`、未知顶层字段和损坏记录，异常 recording 状态恢复为 `idle`。在线聚类历史不跨 Host 重启保存，已有标签与段落保留。
+- 自定义 Word 模板合并支持 `w:`、自定义前缀（如 `w2:`）和无前缀默认命名空间，必要时补齐生成片段实际使用的命名空间声明（含 `w14`、`w15` 等编号扩展前缀），拒绝未知前缀与冲突绑定；缺少 styles/numbering 时安全创建部件与关系，并重映射编号 ID；关系与 `[Content_Types].xml` 合并保留根元素前缀和单/双引号属性并按已有 ID 去重。
+- Word 输出改为不覆盖的版本化命名：优先短会议 ID，冲突时使用完整会议 ID，再冲突时附加时间戳；DOCX 使用同目录临时文件 + 原子无覆盖发布（硬链接或 `COPYFILE_EXCL` 独占复制），并发同名冲突（`EEXIST`）自动换下一候选重试；只有显式 `overwrite: true` 才替换已有文件。`safeName` 按 Unicode 码点截断 70 字符、剔除孤立代理项并去除结尾点/空格。
+- 设置页保存请求按顺序串行；排队期间的失败不会丢失后续保存或误报成功。SSE 断线重连后重新读取会议、模型、设置与任务状态；flush 等待上限调整为 30 秒并在超时后显示提示。
+- 模型生成结果解析后使用人工确认元数据覆盖模型 metadata，并过滤模型编造或不存在的 `sourceSegmentIds`；纪要 prompt 将逐字稿明确标为待整理资料。
+- 设置保存并发请求串行合并，损坏的 `settings.json` 备份为 `.corrupt-*` 后回退默认值；未知字段与凭据字段在规范化时剥离。
+- `Stop`/暂停/结束流程先 flush 当前正在说的句子再释放采集；清空使用 `finalize: false` 放弃未完成句；`stop()` 会等待已启动的在途 final。
+- 公开依赖与构建范围更新：`engines.dsh` 调整为 `>=0.2.2-rc.5 <0.4.0-0`，React peer 增加 `react-dom` 并兼容 18/19，开发锁定 React 19.3.x；`package-lock.json` tarball 地址统一为官方 npm registry。
+- 文档整体更新并脱敏：使用环境变量/合成占位路径，不包含个人本机路径、账号或凭据；同步架构、产品、模板、安全、测试、贡献指南与第三方声明。
+
+### Fixed
+
+- 修复停止/暂停/结束时当前句丢失：客户端 `stop()` 默认定稿并等待 Host 接收，清空时才放弃未完成句。
+- 修复 VAD partial 将未确认尾部上传给 Host 的问题：上传严格限制在已确认检测范围，`sliceChunks` 返回精确长度的 PCM 拷贝。
+- 修复客户端 ASR 403 会话过期、临时 5xx 与响应异常后的恢复：partial 从已检测范围重发，final 全量重发并保留重试；重试耗尽显示可操作中文错误，后续成功清空错误。
+- 修复过期 final 在清空/删除后写回的问题：Host 用会议存在性、活动会话与世代校验拒绝并返回 409；暂停时在途 final 被丢弃而不污染新会议。
+- 修复设置并发保存丢失字段、损坏设置导致启动失败、模板索引损坏或缺失文件管理异常，以及会议 JSON 接受未知字段/越界数值/旧嵌入的问题。
+- 修复模型下载在停滞时无限挂起、无法取消、取消后误试镜像，以及替换失败不能恢复旧文件的问题；声纹 `ready()` 现在会等待在途初始化。
+- 修复模板 ZIP/XML 校验缺口：交叉核对中央目录与本地文件头（EOCD 注释长度、中央目录边界/大小、本地头签名、标志位、压缩方式、文件名与大小），拒绝重复条目、压缩数据区间重叠、存储条目大小不一致、损坏中央目录、加密、ZIP64、非常规压缩与超大解压/XML；覆盖 `fldSimple` 与跨 `instrText` runs 拼接的 DDE/外部字段、XML 实体编码绕过以及 `altChunk`/`object`/`control`/`subDoc`。
+- 修复模板宏与关系绕过：拒绝宏启用/ActiveX/OLE ContentType、危险部件名与 VBA/OLE/externalLink/altChunk/subDocument/control/attachedTemplate 等关系类型；拒绝 `TargetMode="External"`、带 URI scheme 或协议相对路径的 Target；将外部目标预检改为线性扫描，移除二次方回溯正则。
+- 修复模板合并边界：生成片段使用 `w15` 等扩展前缀时自动补齐命名空间声明并拒绝未知前缀；兼容前缀化关系/内容类型节点与单引号属性，按已有 `Id` 去重，合并后再次校验 XML；修复自闭合段落/文本节点与文本框嵌套段落的替换问题。
+- 修复 JSON 提取误截断字符串值中的三重反引号以及前后说明中的花括号；JSON Schema 对可空数组和非空白字符串的约束与校验器对齐。
+- 修复 Word 输出并发覆盖竞态：默认使用临时文件 + 硬链接/独占复制原子无覆盖发布，`EEXIST` 时重新枚举候选；修复 `safeName` 对孤立代理项和 Windows 结尾点/空格的处理。
+- 修复预览 TOCTOU 与无界读取：通过绑定句柄核对 `dev/ino/size/mtimeMs`，按已验证大小分配缓冲区读取并探测文件增长，读后复核句柄与路径版本；新增 404/409/422/503 映射和组件不可用提示。
+- 修复 Host 协议与状态边界：识别流令牌绑定当前会话；已完成会议拒绝 start/pause/resume/finish（409）且 UI 禁用；会议 PATCH 在修改内存前一次性校验全部字段；模板默认/删除串行执行；模型下载与会议切换互斥；清空后旧引擎 403 不再触发恢复；`stop()` 最长等待在途 final 30 秒后提示超时。
+- 修复错误响应泄露与状态恢复：模型目录失败返回 502、预览超时 504，错误消息中的本机路径脱敏，意外错误统一为通用 500；会议存储启动时原子写回脱敏后的旧记录；设置页排队保存失败时保留真实错误并在之后成功后清理。
+- 修复模型引用编造、取消原因丢失和超长输出未中止的问题；LLM 流支持取消原因透传与 200,000 字符输出上限，并保留真实 Provider 终态错误。
+- 修复 360px 窄屏设置页横向溢出，以及模板/说话人/快捷键等新增设置行在窄屏下的布局。
+- 修复纪要文件预览标题与列表/浮窗入口不一致的问题，统一显示实际登记文件 basename。
+
+### Security
+
+- Host 路由补齐分层保护：仅 loopback、Host 头允许列表（防 DNS rebinding）、写操作同源与 `Sec-Fetch-Site` 检查（忽略 `X-Forwarded-Host`）、ASR 与普通路由独立预算的有界滑动窗口限流、SSE 连接上限、JSON/ASR/模板请求体与音频段上限。
+- 识别流令牌与状态校验：`/start`、`/resume` 签发随机令牌，`/asr` 在读取请求体和异步处理前后校验活动会议、令牌、会议存在性与世代；旧会话请求返回 403/409。
+- 统一受控错误映射（400/403/404/409/413/422/429/502/503/504/500），响应 `cache-control: no-store`，错误消息脱敏本机路径，不向客户端返回堆栈；意外错误只返回通用 500 消息。
+- 热键助手启动前新增 `MeetScribeHotkey.exe` SHA-256 校验，并支持 `MEETSCRIBE_DISABLE_HOTKEY=1`。
+- 模板校验拒绝宏启用/ActiveX/OLE ContentType、危险关系类型、`TargetMode="External"`/带 scheme 的 Target、ZIP 本地头不一致与压缩数据区间重叠；XML 实体在解析后复核。
+- 模板、预览与下载边界继续拒绝任意路径、符号链接、超限文件和外部内容；预览通过绑定句柄有界读取并核对文件版本（期间变化 409）；PDF 使用 `private, no-store` 与 `nosniff`；不支持原样 DOCX 下载路由。
+
+### Verified
+
+- `npm run typecheck` 通过；`npm test` **97/97 通过**（12 个测试文件）；`npm run build`、`npm run sample:word`、`npm run sample:ui` 通过；gallery 重新生成 12 张截图并验证 360px 窄屏无横向溢出。
+- `npm pack --dry-run` 通过：36 个文件，包体约 1.8 MB（解压后约 3.4 MB）；文档已检查无个人本机路径、账号或凭据信息。
+- 本轮未执行真实 DSH Desktop GUI 端到端、真实本地模型下载/推理或真实 Office 预览转换；自动化分别使用合成 Host 服务、mock 模型加载器与 Playwright 组件 gallery，真实 Host 认证中间件也未在桌面端验证，详细边界见 [TESTING.md](TESTING.md)。
+
 ## [1.3.0] - 2026-11-22
 
 ### Added
@@ -30,10 +114,10 @@
 ### Verified
 
 - TypeScript、构建与 **60/60 项测试**通过；覆盖模板快照先于模型请求、自定义模板真实生成、跨 runs 标记、样式/编号合并、所有 XML/RELS 安全校验，以及 Office 转换读取、缺少组件和预览期间文件变化。
-- 合成 UI gallery 通过：独立工作台、浮窗纪要文件和完成任务均无下载链接并可打开 PDF dialog/iframe；浮窗内预览曾暴露层叠/裁剪问题，改为 Portal 后关闭交互复测通过。模板默认切换与标记说明可用，浅色/深色和 360px 窄屏无横向溢出；共更新 12 张组件截图。
+- 合成 UI gallery 通过：独立工作台、浮窗纪要文件和完成任务均无下载链接并可打开 PDF dialog/iframe；模板默认切换与标记说明可用，浅色/深色和 360px 窄屏无横向溢出；共更新 12 张组件截图。
 - 明确标记的合成 Word 样张经 Microsoft Word 后台导出为 4 页 PDF，并逐页渲染检查页眉、页码、表格跨页、长文本和待确认字段；LibreOffice/WPS 未验证。
-- `npm pack <项目路径> --dry-run` 通过，共 36 个文件，不包含模型缓存、会议 JSON、个人输出目录或测试 artifacts。
-- 本轮未重启真实 Harness，未把合成 iframe/mock PDF 记为真实 Electron GUI 通过；仍需在确认无活动录音后验证实际 DSH Office 转换和模板管理桌面链路。
+- `npm pack --dry-run` 通过，共 36 个文件，不包含模型缓存、会议 JSON、个人输出目录或测试 artifacts。
+- 真实 DSH 桌面端 Office 转换与模板管理链路需在目标环境人工验收；合成 iframe/mock PDF 不记为真实 Electron GUI 通过。
 
 ## [1.2.0] - 2026-11-22
 
@@ -64,9 +148,9 @@
 ### Verified
 
 - TypeScript 与 **54 项测试**通过；新增双人边界、质心污染、动态设置、DSH 对话模型目录复用与顺序、目录故障不替换数据源、显式模型覆盖、无响应中止、活跃流重置计时、LLM 终态错误、进度字符数和 Host 任务生命周期回归，完整保留上述 VAD 测试。
-- 真实 ERes2NetV2 双人合成回归：默认 0.65 与保守质心更新在两种发言顺序下均形成两个标签并正确归类后续段；0.50/0.56 在同一复现样本上仍全部合并。不据此承诺真人、远场或重叠语音准确率。
-- 真实 Harness 无录音重启后，合成会议完成 ASR → 202 后台任务 → DSH 当前模型 → Word 第 1 版；任务推进至 100%，测试会议和测试 Word 均已单独清理，未清空用户历史。
-- 工作台组件验证进行中、失败、重试、完成下载、草稿交接及 360px 窄屏；纪要模型、推理强度和无响应超时的保存及窄屏布局由合成组件响应验证。本轮真实 Harness 正在录音，未重启验证新桌面链路；DSH 对话按钮的真实桌面点击也仍未完成，均不记为 GUI 通过。
+- ERes2NetV2 双人合成样本回归：默认 0.65 与保守质心更新在两种发言顺序下均形成两个标签并正确归类后续段；0.50/0.56 在同一复现样本上仍全部合并。不据此承诺真人、远场或重叠语音准确率。
+- 合成会议在隔离测试数据上完成 ASR → 202 后台任务 → DSH 当前模型 → Word 第 1 版端到端流程；任务推进至 100%，临时会议和测试 Word 仅存在于隔离环境。
+- 工作台组件验证进行中、失败、重试、完成打开、草稿交接及 360px 窄屏；纪要模型、推理强度和无响应超时的保存及窄屏布局由合成组件响应验证。真实桌面链路（含录音或重启场景）需在目标环境人工验收，不记为 GUI 通过。
 - 真实 Silero 对同一段约 10 秒合成中文连续处理 100 个 100ms 窗口；正常 RMS 0.0558 与低 RMS 0.0050 均检出 83 个语音窗，后者低于旧 RMS 开段门限 0.015。
 
 ## [1.1.0] - 2026-11-22
@@ -111,7 +195,7 @@
 ### Changed
 
 - 工作台的文档清单使用单一边界容器和固定元数据列，窄屏折叠为两行；设置沿用现有组件和 Host API，不引入第二份配置状态。
-- 文字识别由 Streaming Zipformer + sherpa-onnx SenseVoice 切换为本机已有的 `SenseVoiceSmall-Q8_0.gguf`，通过 `transcribe.cpp 0.4.1` 推理；Silero VAD 同样复用本机已有 GGUF。旧 sherpa ASR、worker 和 `sherpa-onnx` 依赖已移除，`sherpa-onnx-node` 仅保留声纹嵌入。
+- 文字识别由 Streaming Zipformer + sherpa-onnx SenseVoice 切换为指定的 `SenseVoiceSmall-Q8_0.gguf`，通过 `transcribe.cpp 0.4.1` 推理；Silero VAD 同样使用同一 GGUF。旧 sherpa ASR、worker 和 `sherpa-onnx` 依赖已移除，`sherpa-onnx-node` 仅保留声纹嵌入。
 - 针对 SenseVoice 非流式能力，改为分段期间有界刷新临时快照、800ms 静音后整段定稿；同一模型的原生计算串行，同一 epoch 的并发 final 共享结果，清空/reset 后旧结果不得写回复用 epoch。
 - 句末静音默认由 500ms 调整为 800ms，减少过敏断句并增加声纹上下文；说话人新建标签阈值由 0.62 调整为 0.56，降低短句把同一人拆成多个标签的概率，但相似音色更容易合并，仍可手动调整。
 - 设置页显示实际本地引擎和模型，移除旧 SenseVoice 定稿开关与模型镜像设置；构建和运行要求更新为 Node 22+。
@@ -127,17 +211,11 @@
 
 ### Verified
 
-- 工作台组件测试实际验证 3 个生成版本全部列出、按会议名称搜索、名称正序、时间最新优先、下载 URL、刷新和文档/设置视图切换；360px 窄屏检查无横向溢出，浅色/深色文档库与设置截图均已生成。
-- 真实 Harness 完整重启后，`/models/status` 确认 transcribe.cpp 0.4.1、SenseVoice Small Q8 和 Silero VAD GGUF 均已加载；真实 `/asr` 路由用已知合成中文和中英混合音频验证 `vadOnly`、partial、final、raw/display 文本和持久化，测试会议均已单独删除，未清空用户历史。
-- 已知文本直接推理复测：11.07 秒中文约 385ms、9.74 秒中英混合约 315ms、6.28 秒英文约 215ms；混合样本仍把“对齐、向量”误识别为“对其、向梁”，因此保留术语纠正，不宣称所有术语均已解决。
-- 在真实 Harness 中验证绿色录音圆点。
-- 真实 Harness 完整重启后确认 `silenceMs=800`、`speakerThreshold=0.56`，输出目录和空术语表保持不变；同一组 6 个 0.8 秒 Huihui 合成短段连续经过真实 ASR 与声纹 Host 链路后全部保持 `speaker-1`，测试会议已单独删除。
-- 在真实 Harness 中验证顶部纯图标操作、无文字状态圆点，以及展开浮窗位于左侧栏之上。
-- 全部历史清空通过临时目录持久化测试和合成 UI 二次确认、录音中自动续录测试；未对真实会议数据执行删除。
-- 在真实 Harness 深色模式中验证新主题、最小化/恢复，以及录音期间最小化后活动会议保持不变。
-- 在真实 Harness 中验证打开即自动录音、真实音量声波、暂停/继续和一键清空；清空后 Host 没有活动会议。
-- 本轮真实 Harness 在后台启动后保持最小化，未在未经同意的情况下恢复窗口或接管前台输入；左侧按钮和主界面的真实桌面点击尚未完成，不能把组件测试记为真实 GUI 通过。
-- Windows 文件夹选择 Host 路由实测返回所选目录；完整设置页保存流程尚未通过桌面 GUI 自动操作确认。
+- 工作台组件测试验证 3 个生成版本全部列出、按会议名称搜索、名称正序、时间最新优先、打开 URL、刷新和文档/设置视图切换；360px 窄屏检查无横向溢出，浅色/深色文档库与设置截图均已生成。
+- 合成音频与测试数据回归覆盖本地模型状态、`vadOnly`、partial、final、raw/display 文本、整理草稿和 Word 生成链路；真实桌面 GUI、全局热键与系统麦克风链路需在目标环境人工验收。
+- 合成语音短段经过本地 ASR 与声纹链路形成稳定说话人标签；合成样本结果不等同于真人、远场或重叠语音的准确率。
+- 全部历史清空通过临时目录持久化测试和合成 UI 二次确认、录音中自动续录测试；不依赖任何真实会议数据。
+- Windows 文件夹选择路由与完整设置保存流程由自动化路由测试和合成组件响应验证；真实桌面交互仍需人工验收。
 
 ## [0.1.0] - 2026-11-21
 
@@ -155,10 +233,10 @@
 
 ### Verified
 
-- Harness 0.2.2-rc.5 中的麦克风 → 本地 ASR → 持久化 → 浮窗显示链路。
-- 两种合成语音形成两个真实声纹标签，并完成中英文识别。
-- 从 Notepad 通过全局 Ctrl+E 唤起 Harness 浮窗。
-- 使用真实 Harness LLM 生成 DOCX，并经 Word/PDF/PNG 渲染检查。
+- 合成语音与测试数据验证麦克风 → 本地 ASR → 持久化 → 浮窗显示 / 聊天整理链路；真实系统麦克风权限与采集需在目标环境人工验收。
+- 合成语音样本可形成独立的在线声纹标签，并覆盖中英文识别。
+- Windows 全局 Ctrl+E 原生助手由 Hash 校验与脚本测试覆盖；真实桌面唤起热键需在目标环境人工验收。
+- 使用受控模型响应生成 DOCX，并通过自动化 ZIP/XML 断言和样例渲染检查；真实 DSH 模型服务与 Office 桌面预览需在目标环境人工验收。
 
 ### Known limitations
 

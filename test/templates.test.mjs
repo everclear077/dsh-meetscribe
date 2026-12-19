@@ -113,3 +113,43 @@ test('DSH Office preview rejects unavailable conversion and files changed during
   } }) }
   await assert.rejects(renderMinutesPdf(changed, file), /预览期间文件发生变化/)
 })
+
+test('DSH Office preview maps every OfficeKitError code without leaking engine details', async (t) => {
+  const root = await directory(t)
+  const path = join(root, 'minutes.docx')
+  await writeFile(path, 'synthetic docx bytes')
+  const file = { path, version: 2, createdAt: new Date().toISOString() }
+  const cases = [
+    ['unavailable', 503, /没有可用的 Office 预览组件/],
+    ['busy', 503, /正忙/],
+    ['timeout', 504, /超时/],
+    ['source-changed', 409, /预览期间文件发生变化/],
+    ['input-too-large', 413, /超过 Office 预览允许的大小/],
+    ['output-too-large', 502, /超过大小限制/],
+    ['unsupported-format', 415, /不支持/],
+    ['invalid-document', 422, /不是有效的 Word 文档/],
+    ['invalid-request', 400, /请求无效/],
+    ['invalid-output', 502, /无效的预览结果/],
+    ['failed', 500, /转换失败/],
+    ['future-code', 500, /转换失败/],
+    ['toString', 500, /转换失败/],
+    ['constructor', 500, /转换失败/],
+  ]
+  for (const [code, status, pattern] of cases) {
+    const failure = new Error(`synthetic OfficeKit ${code} at C:\\Users\\private\\secret.docx`)
+    failure.name = 'OfficeKitError'
+    failure.code = code
+    const ctx = { get: (name) => {
+      assert.equal(name, 'officeKit')
+      return { async convert() { throw failure } }
+    } }
+    await assert.rejects(renderMinutesPdf(ctx, file), (error) => {
+      assert.equal(error.status, status, `${code} status`)
+      assert.match(error.message, pattern, `${code} message`)
+      assert.doesNotMatch(error.message, /private|secret|synthetic OfficeKit/i, `${code} must not expose engine diagnostics`)
+      return true
+    })
+  }
+  const legacyUnavailable = { get: () => ({ async convert() { throw new Error('The document converter is unavailable.') } }) }
+  await assert.rejects(renderMinutesPdf(legacyUnavailable, file), (error) => error.status === 503 && /没有可用的 Office 预览组件/.test(error.message))
+})

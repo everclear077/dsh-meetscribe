@@ -1,3 +1,4 @@
+import { DOWNLOAD_CANCELLED_MESSAGE } from './download.ts'
 import { LocalModelManager } from './model-manager.ts'
 import { SpeakerClusterer } from '../shared/speaker.ts'
 
@@ -12,7 +13,6 @@ export interface SpeakerResult {
   speakerId: string
   confidence: number
   isNew: boolean
-  embedding: number[]
 }
 
 export class SpeakerIdentifier {
@@ -33,18 +33,19 @@ export class SpeakerIdentifier {
 
   async ready(): Promise<boolean> {
     if (this.extractor) return true
+    if (this.loading) return this.loading
     if (this.initializationAttempted) return false
     return this.initializeOnce(false)
   }
 
-  async prepare(): Promise<boolean> {
-    return this.initializeOnce(true)
+  async prepare(signal?: AbortSignal): Promise<boolean> {
+    return this.initializeOnce(true, signal)
   }
 
-  private initializeOnce(allowDownload: boolean): Promise<boolean> {
+  private initializeOnce(allowDownload: boolean, signal?: AbortSignal): Promise<boolean> {
     this.initializationAttempted = true
     if (!this.loading) {
-      this.loading = this.initialize(allowDownload)
+      this.loading = this.initialize(allowDownload, signal)
         .then(() => { this.lastError = ''; return true })
         .catch((error: unknown) => {
           this.lastError = error instanceof Error ? error.message : String(error)
@@ -55,10 +56,12 @@ export class SpeakerIdentifier {
     return this.loading
   }
 
-  private async initialize(allowDownload: boolean): Promise<void> {
+  private async initialize(allowDownload: boolean, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) throw new Error(DOWNLOAD_CANCELLED_MESSAGE)
     const prepared = allowDownload
-      ? await this.models.ensure('speaker', this.onProgress)
+      ? await this.models.ensure('speaker', this.onProgress, signal)
       : await this.models.installed('speaker')
+    if (signal?.aborted) throw new Error(DOWNLOAD_CANCELLED_MESSAGE)
     if (!prepared) throw new Error('声纹模型未安装或校验未通过，请在“识别设置”中点击“检查并准备模型”')
     if (this.extractor && !prepared.downloaded) return
     this.extractor = null
@@ -76,7 +79,13 @@ export class SpeakerIdentifier {
     })
   }
 
-  async identify(meetingId: string, samples: Float32Array, threshold: number, maxSpeakers: number): Promise<SpeakerResult | null> {
+  async identify(
+    meetingId: string,
+    samples: Float32Array,
+    threshold: number,
+    maxSpeakers: number,
+    existingSpeakerIds: Iterable<string> = [],
+  ): Promise<SpeakerResult | null> {
     if (samples.length < 16000 * 0.8 || !(await this.ready()) || !this.extractor) return null
     const stream = this.extractor.createStream()
     stream.acceptWaveform({ sampleRate: 16000, samples })
@@ -91,9 +100,26 @@ export class SpeakerIdentifier {
     } else {
       cluster.configure(threshold, maxSpeakers)
     }
-    let sequence = cluster.size + 1
-    const result = cluster.add(embedding, () => `speaker-${sequence++}`)
-    return { ...result, embedding: Array.from(embedding) }
+    // Skip IDs already used by the meeting or by this cluster (after merges/reloads)
+    // so a new voice never collides with an existing speaker card.
+    const used = new Set(existingSpeakerIds)
+    for (const id of cluster.ids()) used.add(id)
+    let sequence = 1
+    const createId = () => {
+      let id = ''
+      do {
+        id = `speaker-${sequence++}`
+      } while (used.has(id))
+      used.add(id)
+      return id
+    }
+    const result = cluster.add(embedding, createId)
+    return { speakerId: result.speakerId, confidence: result.confidence, isNew: result.isNew }
+  }
+
+  /** Keep the clustering history consistent after a manual speaker merge or reassignment. */
+  merge(meetingId: string, sourceId: string, targetId: string): void {
+    this.clusters.get(meetingId)?.merge(sourceId, targetId)
   }
 
   reset(meetingId: string): void {

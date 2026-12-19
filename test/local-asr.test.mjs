@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { createAsrRuntime, pcmToSamples, resolveLocalModelPaths } from '../lib/index.js'
+import { createAsrRuntime, pcmToSamples, resolveLocalModelPaths, verifyLocalModelFile } from '../lib/index.js'
 
 const capabilities = { nativeSampleRate: 16000, maxAudioMs: 30000, supportsStreaming: false }
 const tick = () => new Promise((resolve) => setImmediate(resolve))
@@ -223,4 +223,85 @@ test('PCM conversion rejects unaligned float32 payloads', () => {
   const pcm = pcmToSamples(Buffer.alloc(8))
   assert.ok(pcm instanceof Float32Array)
   assert.equal(pcm.length, 2)
+})
+
+test('default model verification reports missing and wrong-sized files', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'meetscribe-verify-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const missing = await verifyLocalModelFile('asr', join(directory, 'missing.gguf'))
+  assert.match(missing, /未找到本地识别模型/)
+  const wrong = join(directory, 'wrong.gguf')
+  await writeFile(wrong, 'too-small')
+  const sizeProblem = await verifyLocalModelFile('vad', wrong)
+  assert.match(sizeProblem, /文件大小校验失败/)
+  assert.match(sizeProblem, /请重新下载模型/)
+})
+
+test('injected verification failure is sticky until retryModel clears it and loads the model', async (t) => {
+  const modelPaths = await modelFiles(t)
+  const events = []
+  let failAsrVerify = true
+  let failVadVerify = true
+  let asrVerifyCalls = 0
+  let vadVerifyCalls = 0
+  let loads = 0
+  const runtime = createAsrRuntime({
+    modelPaths,
+    senseITN: () => true,
+    broadcast: (event, payload) => events.push({ event, payload }),
+  }, {
+    loadAsrModel: async () => {
+      loads += 1
+      return fakeAsrModel(async () => ({ text: '校验通过后的结果' }))
+    },
+    loadVadModel: async () => ({
+      createVadSession: () => ({
+        async streamFeed() { return { probs: [0.9], firstFrame: 0, segments: [] } },
+        async streamReset() {},
+        dispose() {},
+      }),
+      dispose() {},
+    }),
+    verifyModel: async (kind) => {
+      if (kind === 'asr') {
+        asrVerifyCalls += 1
+        return failAsrVerify ? '本地识别模型文件 SHA-256 校验失败，请重新下载模型' : null
+      }
+      vadVerifyCalls += 1
+      return failVadVerify ? '本地 VAD 模型文件 SHA-256 校验失败，请重新下载模型' : null
+    },
+  })
+  t.after(() => runtime.dispose())
+
+  await assert.rejects(runtime.feed('meeting', new Float32Array(8000), true, 0, 0), /SHA-256 校验失败/)
+  assert.equal(loads, 0)
+  assert.equal(asrVerifyCalls, 1)
+  assert.match(runtime.modelStatus().asr.error, /SHA-256 校验失败/)
+  // Sticky: a second request must not re-run verification until retryModel().
+  await assert.rejects(runtime.feed('meeting', new Float32Array(8000), true, 0, 0), /SHA-256 校验失败/)
+  assert.equal(asrVerifyCalls, 1)
+  assert.equal(loads, 0)
+
+  assert.deepEqual(await runtime.detect('meeting', new Float32Array(1600)), { isSpeech: false, available: false })
+  assert.equal(vadVerifyCalls, 1)
+  assert.match(runtime.modelStatus().vad.error, /SHA-256 校验失败/)
+  assert.deepEqual(await runtime.detect('meeting', new Float32Array(1600)), { isSpeech: false, available: false })
+  assert.equal(vadVerifyCalls, 1)
+
+  failAsrVerify = false
+  failVadVerify = false
+  assert.equal(await runtime.retryModel('asr'), true)
+  assert.equal(loads, 1)
+  assert.equal(asrVerifyCalls, 2)
+  assert.equal(runtime.modelStatus().asr.ready, true)
+  assert.equal(runtime.modelStatus().asr.error, undefined)
+  const result = await runtime.feed('meeting', new Float32Array(8000), true, 0, 0)
+  assert.equal(result.text, '校验通过后的结果')
+
+  assert.equal(await runtime.retryModel('vad'), true)
+  assert.equal(vadVerifyCalls, 2)
+  assert.equal(runtime.modelStatus().vad.ready, true)
+  assert.deepEqual(await runtime.detect('meeting', new Float32Array(1600)), { isSpeech: true, available: true })
+  assert.ok(events.some((item) => item.event === 'asr-error' && item.payload.kind === 'asr'))
+  assert.ok(events.some((item) => item.event === 'asr-ready' && item.payload.kind === 'asr'))
 })

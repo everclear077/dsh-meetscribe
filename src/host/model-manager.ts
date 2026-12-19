@@ -1,6 +1,6 @@
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import { ensureUrlFile, fileSha256 } from './download.ts'
+import { DOWNLOAD_CANCELLED_MESSAGE, DOWNLOAD_TIMEOUT_MESSAGE, ensureUrlFile, fileSha256 } from './download.ts'
 
 export type LocalModelKind = 'asr' | 'vad' | 'speaker'
 
@@ -60,12 +60,13 @@ export interface PreparedLocalModel {
 }
 
 export class LocalModelManager {
-  private readonly pending = new Map<LocalModelKind, Promise<PreparedLocalModel>>()
+  private readonly pending = new Map<LocalModelKind, { promise: Promise<PreparedLocalModel>; controller: AbortController }>()
 
   constructor(
     readonly root: string,
     private readonly fetcher?: typeof fetch,
     private readonly catalog: Record<LocalModelKind, LocalModelDefinition> = LOCAL_MODEL_CATALOG,
+    private readonly downloadIdleTimeoutMs?: number,
   ) {
     if (!root.trim()) throw new Error('模型目录不能为空')
   }
@@ -88,15 +89,22 @@ export class LocalModelManager {
     return { path, downloaded: false }
   }
 
-  ensure(kind: LocalModelKind, onProgress?: (percent: number) => void): Promise<PreparedLocalModel> {
-    const current = this.pending.get(kind)
-    if (current) return current
+  ensure(kind: LocalModelKind, onProgress?: (percent: number) => void, signal?: AbortSignal): Promise<PreparedLocalModel> {
+    const existing = this.pending.get(kind)
+    if (existing) {
+      linkAbort(existing.controller, signal)
+      return existing.promise
+    }
     const model = this.catalog[kind]
     const path = this.path(kind)
+    const controller = new AbortController()
+    linkAbort(controller, signal)
+    const entry: { promise: Promise<PreparedLocalModel>; controller: AbortController } = { promise: Promise.resolve({ path, downloaded: false }), controller }
     const task = (async (): Promise<PreparedLocalModel> => {
       const errors: string[] = []
       const urls = [model.url, ...(model.fallbackUrls ?? [])]
       for (const url of urls) {
+        if (controller.signal.aborted) throw new Error(DOWNLOAD_CANCELLED_MESSAGE)
         try {
           const result = await ensureUrlFile({
             url,
@@ -104,16 +112,34 @@ export class LocalModelManager {
             sha256: model.sha256,
             expectedSize: model.size,
             onProgress,
+            signal: controller.signal,
+            idleTimeoutMs: this.downloadIdleTimeoutMs,
             fetcher: this.fetcher,
           })
           return { path, downloaded: result === 'downloaded' }
         } catch (error) {
+          // A user cancellation or idle timeout must not fall through to the mirror URL.
+          if (controller.signal.aborted) throw new Error(DOWNLOAD_CANCELLED_MESSAGE)
+          if (error instanceof Error && error.message === DOWNLOAD_TIMEOUT_MESSAGE) throw error
           errors.push(error instanceof Error ? error.message : String(error))
         }
       }
       throw new Error(`模型下载失败：${errors.join('；')}`)
-    })().finally(() => { this.pending.delete(kind) })
-    this.pending.set(kind, task)
+    })().finally(() => {
+      if (this.pending.get(kind) === entry) this.pending.delete(kind)
+    })
+    entry.promise = task
+    this.pending.set(kind, entry)
     return task
   }
+}
+
+function linkAbort(controller: AbortController, signal?: AbortSignal): void {
+  if (!signal) return
+  if (signal.aborted) {
+    controller.abort(signal.reason instanceof Error ? signal.reason : new Error(DOWNLOAD_CANCELLED_MESSAGE))
+    return
+  }
+  const onAbort = () => controller.abort(signal.reason instanceof Error ? signal.reason : new Error(DOWNLOAD_CANCELLED_MESSAGE))
+  signal.addEventListener('abort', onAbort, { once: true })
 }

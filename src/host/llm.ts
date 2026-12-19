@@ -41,7 +41,10 @@ interface DshModelCatalog {
   failures: readonly { id: string; name: string; message: string }[]
 }
 
-interface SessionControllerService {
+interface ModelCatalogService {
+  /** Harness 0.3 Host catalog behind `remote.models.catalog()`. */
+  catalog?(): Promise<DshModelCatalog>
+  /** Harness 0.2 conversation selector catalog. */
   modelCatalog?(): Promise<DshModelCatalog>
 }
 
@@ -71,7 +74,13 @@ export interface LlmCompletionOptions {
   /** Reset after every stream event, including reasoning-only events. */
   idleTimeoutMs?: number
   onProgress?: (progress: LlmProgress) => void
+  /** Caller cancellation (task cancel, host shutdown, meeting reset). */
+  signal?: AbortSignal
+  /** Hard cap on visible output characters to bound memory and document size. */
+  maxOutputChars?: number
 }
+
+export const DEFAULT_MAX_OUTPUT_CHARS = 200_000
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -104,9 +113,21 @@ function currentDefault(ctx: LlmContext): MinutesModelSelection | null {
 }
 
 /**
- * Read the exact Host catalog used by the DSH conversation model selector.
+ * Read the Host catalog the conversation model selector uses.
+ * Harness 0.3 exposes it as `modelController.catalog()` (`remote.models.catalog()`).
+ * Harness 0.2.2 keeps the same payload on `sessionController.modelCatalog()`.
  * Provider credentials and provider configuration are never read or returned.
  */
+function readModelCatalog(ctx: LlmContext): (() => Promise<DshModelCatalog>) | undefined {
+  const current = ctx.get?.('modelController') as ModelCatalogService | undefined
+  const catalog = current?.catalog
+  if (typeof catalog === 'function') return () => catalog.call(current)
+  const legacy = ctx.get?.('sessionController') as ModelCatalogService | undefined
+  const modelCatalog = legacy?.modelCatalog
+  if (typeof modelCatalog === 'function') return () => modelCatalog.call(legacy)
+  return undefined
+}
+
 export async function listMinutesModels(ctx: LlmContext): Promise<MinutesModelCatalog> {
   const errors: string[] = []
   let current: MinutesModelSelection | null = null
@@ -115,14 +136,14 @@ export async function listMinutesModels(ctx: LlmContext): Promise<MinutesModelCa
   } catch (error) {
     errors.push(`无法读取 DSH 当前模型：${errorMessage(error)}`)
   }
-  const controller = ctx.get?.('sessionController') as SessionControllerService | undefined
-  if (!controller || typeof controller.modelCatalog !== 'function') {
+  const readCatalog = readModelCatalog(ctx)
+  if (!readCatalog) {
     return { current, options: [], errors: [...errors, '当前 DSH 没有对话模型目录服务，请升级 Harness 后重试'] }
   }
 
   let catalog: DshModelCatalog
   try {
-    catalog = await controller.modelCatalog()
+    catalog = await readCatalog()
   } catch (error) {
     // Do not substitute a second registry walk: it can disagree with the
     // conversation selector about availability, ordering and reasoning data.
@@ -171,6 +192,7 @@ export async function completeWithModel(
 ): Promise<string> {
   const llm = ctx.get?.('llm') as LlmService | undefined
   if (!llm || typeof llm.stream !== 'function') throw new Error('当前 DSH 没有可用的大模型服务')
+  if (options.signal?.aborted) throw new Error(cancelReason(options.signal))
   const selected = options.selection == null ? currentDefault(ctx) : options.selection
   if (!selected?.provider || !selected.model) {
     throw new Error('请先在 MeetScribe 识别设置或 DSH 中选择用于生成纪要的大模型')
@@ -179,9 +201,15 @@ export async function completeWithModel(
   const idleTimeoutMs = Number.isFinite(requestedIdleTimeout) && requestedIdleTimeout > 0
     ? Math.floor(requestedIdleTimeout)
     : DEFAULT_MINUTES_IDLE_TIMEOUT_MS
+  const requestedMax = options.maxOutputChars ?? DEFAULT_MAX_OUTPUT_CHARS
+  const maxOutputChars = Number.isFinite(requestedMax) && requestedMax > 0 ? Math.floor(requestedMax) : DEFAULT_MAX_OUTPUT_CHARS
+  const maxOutputMessage = `模型输出超过长度上限（${maxOutputChars} 字符），已停止生成；请缩短输入或调整模型`
   const timeoutMessage = `生成纪要的大模型请求超时：所选模型连续 ${idleDuration(idleTimeoutMs)} 没有返回数据，请求已停止。请重试，或在识别设置中更换纪要模型、调整无响应超时`
   const controller = new AbortController()
   let didIdleTimeout = false
+  let didExternalAbort = false
+  let didExceedOutput = false
+  let externalReason = '已取消生成纪要'
   let idleTimer: ReturnType<typeof setTimeout> | undefined
   const resetIdleTimer = (): void => {
     if (idleTimer) clearTimeout(idleTimer)
@@ -191,6 +219,25 @@ export async function completeWithModel(
     }, idleTimeoutMs)
     idleTimer.unref?.()
   }
+  const onExternalAbort = (): void => {
+    if (didExternalAbort) return
+    didExternalAbort = true
+    externalReason = cancelReason(options.signal)
+    controller.abort(new Error(externalReason))
+  }
+  if (options.signal) {
+    if (options.signal.aborted) onExternalAbort()
+    else options.signal.addEventListener('abort', onExternalAbort, { once: true })
+  }
+  const abortPromise = new Promise<never>((_, reject) => {
+    const onAbort = () => {
+      const reason = controller.signal.reason
+      reject(reason instanceof Error ? reason : new Error('生成纪要请求已取消'))
+    }
+    if (controller.signal.aborted) onAbort()
+    else controller.signal.addEventListener('abort', onAbort, { once: true })
+  })
+  void abortPromise.catch(() => undefined)
   const onProgress = options.onProgress
   let output = ''
   let reasoningChars = 0
@@ -210,9 +257,16 @@ export async function completeWithModel(
     lastReportedReasoning = reasoningChars
     onProgress({ receivedChars: output.length, reasoningChars })
   }
+  const checkOutputLimit = (): void => {
+    if (output.length <= maxOutputChars) return
+    didExceedOutput = true
+    controller.abort(new Error(maxOutputMessage))
+    throw new Error(maxOutputMessage)
+  }
 
   resetIdleTimer()
   try {
+    if (controller.signal.aborted) throw new Error(externalReason)
     const stream = llm.stream({
       provider: selected.provider,
       model: selected.model,
@@ -221,30 +275,48 @@ export async function completeWithModel(
       signal: controller.signal,
       messages: [{ role: 'user', content: [{ type: 'text', text: user }] }],
     })
-    for await (const chunk of stream) {
-      resetIdleTimer()
-      if (!chunk || typeof chunk.type !== 'string') continue
-      eventCounts.set(chunk.type, (eventCounts.get(chunk.type) ?? 0) + 1)
-      if (chunk.type === 'text-delta' && typeof chunk.text === 'string') {
-        if (typeof chunk.index === 'number') deltaBlocks.add(chunk.index)
-        output += chunk.text
-        report()
-      } else if (chunk.type === 'reasoning-delta' && typeof chunk.text === 'string') {
-        reasoningChars += chunk.text.length
-        report()
-      } else if (chunk.type === 'block-end' && chunk.block?.type === 'text' && typeof chunk.block.text === 'string') {
-        // The Harness protocol normally includes deltas. This fallback supports
-        // adapters that only provide the assembled block without duplicating text.
-        if (typeof chunk.index !== 'number' || !deltaBlocks.has(chunk.index)) output += chunk.block.text
-        report()
-      } else if (chunk.type === 'finish') {
-        finishKind = chunk.reason?.kind ?? ''
-        if (finishKind === 'error' || finishKind === 'aborted') {
-          throw new Error(failureMessage(chunk.reason?.failure, finishKind === 'aborted'))
+    const iterator = stream[Symbol.asyncIterator]()
+    let finished = false
+    try {
+      for (;;) {
+        const next = await Promise.race([iterator.next(), abortPromise])
+        if (next.done) {
+          finished = true
+          break
+        }
+        const chunk = next.value
+        resetIdleTimer()
+        if (!chunk || typeof chunk.type !== 'string') continue
+        eventCounts.set(chunk.type, (eventCounts.get(chunk.type) ?? 0) + 1)
+        if (chunk.type === 'text-delta' && typeof chunk.text === 'string') {
+          if (typeof chunk.index === 'number') deltaBlocks.add(chunk.index)
+          output += chunk.text
+          checkOutputLimit()
+          report()
+        } else if (chunk.type === 'reasoning-delta' && typeof chunk.text === 'string') {
+          reasoningChars += chunk.text.length
+          report()
+        } else if (chunk.type === 'block-end' && chunk.block?.type === 'text' && typeof chunk.block.text === 'string') {
+          // The Harness protocol normally includes deltas. This fallback supports
+          // adapters that only provide the assembled block without duplicating text.
+          if (typeof chunk.index !== 'number' || !deltaBlocks.has(chunk.index)) {
+            output += chunk.block.text
+            checkOutputLimit()
+          }
+          report()
+        } else if (chunk.type === 'finish') {
+          finishKind = chunk.reason?.kind ?? ''
+          if (finishKind === 'error' || finishKind === 'aborted') {
+            throw new Error(failureMessage(chunk.reason?.failure, finishKind === 'aborted'))
+          }
         }
       }
+    } finally {
+      if (!finished) void Promise.resolve(iterator.return?.()).catch(() => undefined)
     }
   } catch (error) {
+    if (didExceedOutput) throw new Error(maxOutputMessage)
+    if (didExternalAbort) throw new Error(externalReason)
     if (didIdleTimeout || controller.signal.aborted
       || (error instanceof Error && ['AbortError', 'TimeoutError'].includes(error.name))) {
       throw new Error(timeoutMessage)
@@ -252,6 +324,7 @@ export async function completeWithModel(
     throw error
   } finally {
     if (idleTimer) clearTimeout(idleTimer)
+    options.signal?.removeEventListener('abort', onExternalAbort)
   }
 
   report(true)
@@ -263,6 +336,13 @@ export async function completeWithModel(
     throw new Error('模型流已结束，但没有收到纪要正文；请检查纪要模型或稍后重试')
   }
   return output
+}
+
+function cancelReason(signal: AbortSignal | undefined): string {
+  const reason = signal?.reason
+  if (reason instanceof Error && reason.message) return reason.message
+  if (typeof reason === 'string' && reason.trim()) return reason.trim()
+  return '已取消生成纪要'
 }
 
 /** Backward-compatible entry point: follow DSH with an inactivity, not total, timeout. */

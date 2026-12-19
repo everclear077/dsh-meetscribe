@@ -105,6 +105,10 @@ export interface AsrConfig {
   onIsSpeech?: (speech: boolean | undefined) => void
   /** 403 会话过期回调：host 端活跃会话已变更（如被抢占/让出），返回 true 表示已恢复。 */
   onSessionExpired?: () => Promise<boolean>
+  /** Optional Host stream token issued by /start and /resume; echoed on every ASR request. */
+  streamToken?: string
+  /** Read the current stream token dynamically (used when onSessionExpired refreshes it). */
+  getStreamToken?: () => string
   /** A1：原生 AEC 生效状态回调（getUserMedia 后 track.getSettings().echoCancellation）。 */
   onAecState?: (on: boolean) => void
   /** 批 5 / ADR-0008 Phase 1：backchannel 命中回调（朗读期用户说「嗯/对」等短应答）。 */
@@ -133,7 +137,10 @@ export interface SegmentMeta {
 export interface AsrEngine {
   readonly state: AsrState
   start(): Promise<void>
-  stop(): Promise<void>
+  /** Stops capture; by default flushes the active utterance to the Host before resolving. */
+  stop(options?: { finalize?: boolean }): Promise<void>
+  /** Last user-facing recognition failure, cleared on a successful finalization. */
+  readonly lastErrorMessage: string
   /** 按住 Ctrl 强制立即发送当前段（Q5 兜底）。 */
   forceSend(): void
   /** hold 模式：按下开始录制（绕过 VAD 门控，忽略静音切句）。 */
@@ -193,6 +200,8 @@ const PARTIAL_MIN_S = 0.4
 const PARTIAL_MAX_S = 30
 /** ScriptProcessor 缓冲必须为 2 的幂（已知坑）。 */
 const BUFFER_SIZE = 1024
+/** Upper bound for waiting on the trailing utterance when stop() is requested. */
+const FLUSH_TIMEOUT_MS = 30000
 
 export function createAsrEngine(config: AsrConfig, sessionId: string): AsrEngine {
   /** 归一化后的唤醒词（空 = 关）。 */
@@ -252,6 +261,8 @@ export function createAsrEngine(config: AsrConfig, sessionId: string): AsrEngine
   /** 启动序号（防授权窗口内快速 start→stop→start 双路开麦：旧启动因序号落后而放弃）。 */
   let startSeq = 0
   let inFlush = false
+  /** Last user-facing recognition failure (consumed by the meeting controller). */
+  let lastErrorMessage = ''
   /** AudioContext 实际采样率（可能 ≠ 16k，用于重采样守卫）。 */
   let ctxRate: number = SAMPLE_RATE
 
@@ -294,6 +305,8 @@ export function createAsrEngine(config: AsrConfig, sessionId: string): AsrEngine
    * → A 的文本永久丢失（用户说了一句话，界面永远没反应）。
    */
   let discardGen = 0
+  /** In-flight finalizations mapped to the discard generation they belong to. */
+  const pendingFinalizations = new Map<Promise<void>, number>()
   /** 定稿序号（保序发射）：finalize 入口单调分配，结果按序号顺序 emit（草稿语序不乱）。 */
   let finalizeSeq = 0
   /** 下一个待发定稿序号（保序游标）。 */
@@ -354,6 +367,10 @@ export function createAsrEngine(config: AsrConfig, sessionId: string): AsrEngine
     (offset !== undefined ? `&offset=${offset}` : '') +
     (epoch !== undefined ? `&epoch=${epoch}` : '') +
     `&source=${config.audioSource ?? 'microphone'}` +
+    (() => {
+      const token = config.getStreamToken ? config.getStreamToken() : config.streamToken ?? ''
+      return token ? `&stream=${encodeURIComponent(token)}` : ''
+    })() +
     // 批 7N（ADR-0006）：manual 模式下上传带 &manual=1，host 服务端据此放行（防御性守卫）。
     // handleAudio 入口已先在 manual + !holdActive 时 early return，所以能到这儿的帧必然
     // holdActive=true；带 manual=1 仅是冗余信号（host 拿不到 holdActive 状态）。
@@ -436,27 +453,36 @@ export function createAsrEngine(config: AsrConfig, sessionId: string): AsrEngine
     return { head, tail }
   }
 
-  /** 从分块缓冲的 from 样本起切片（增量上传；不做全量 concat）。 */
-  const sliceChunks = (chunks: Float32Array[], from: number): Float32Array => {
-    let total = 0
-    for (const c of chunks) total += c.length
-    const out = new Float32Array(Math.max(0, total - from))
-    if (out.length === 0) return out
-    let off = 0
-    let acc = 0
-    for (const c of chunks) {
-      if (off >= out.length) break
-      const sub = c.subarray(Math.max(0, from - acc))
-      const n = Math.min(sub.length, out.length - off)
-      out.set(sub.subarray(0, n), off)
-      off += n
-      acc += c.length
+  /** Copy `count` samples (or the rest) starting at `from` into a right-sized buffer.
+   *  A fresh copy keeps `.buffer` exact when passed to fetch; views into a larger
+   *  buffer would silently upload the unacknowledged tail or exceed VAD limits. */
+  const sliceChunks = (chunks: Float32Array[], from: number, count?: number): Float32Array => {
+    const total = chunkSamples(chunks)
+    const start = Math.max(0, Math.min(total, Math.floor(from)))
+    const available = total - start
+    const length = Math.max(0, Math.min(count === undefined ? available : Math.floor(count), available))
+    const out = new Float32Array(length)
+    if (length === 0) return out
+    let source = 0
+    let written = 0
+    for (const chunk of chunks) {
+      const end = source + chunk.length
+      if (end <= start) {
+        source = end
+        continue
+      }
+      const chunkStart = Math.max(0, start - source)
+      const take = Math.min(chunk.length - chunkStart, length - written)
+      out.set(chunk.subarray(chunkStart, chunkStart + take), written)
+      written += take
+      source = end
+      if (written >= length) break
     }
     return out
   }
 
-  /** P1-4：从段内 from 样本起切片（增量上传；不做全量 concat）。 */
-  const sliceSince = (from: number): Float32Array => sliceChunks(segment, from)
+  /** P1-4：从段内 from 样本起切片（增量上传）；可选上限返回精确长度副本。 */
+  const sliceSince = (from: number, count?: number): Float32Array => sliceChunks(segment, from, count)
 
   /** 交付一次 VAD 判真/判假给客户端（期间开启门控询问作用域）。
    *  Issue #15 R15-5：作用域内客户端的回声门控询问（engine.aboveEchoFloor）若得 false，
@@ -476,13 +502,13 @@ export function createAsrEngine(config: AsrConfig, sessionId: string): AsrEngine
    * 预览字幕。202 = 模型下载中；重试。失败静默（预览非结果）。
    */
   const requestPartial = async (): Promise<void> => {
-    if (partialInFlight || segment.length === 0) return
+    if (inFlush || partialInFlight || segment.length === 0) return
     // reset 门（issue #10 问题 3）：等在途 host 清场先落地再上行——hardBreak 会并发
     // 两个清场（/cancel 的 asr.reset + 本引擎 reset=1），任一晚于新 partial 到达都会
     // 把已喂样本抹掉而客户端水位已推进，后续增量对空流只发尾部（段丢头根因）。
     await resetGate
     // 等待期间段可能已被清（静音弃段/打断弃段）：重查守卫。
-    if (partialInFlight || segment.length === 0) return
+    if (inFlush || partialInFlight || segment.length === 0) return
     const total = chunkSamples(segment)
     // VAD 模式下不得把尚未检测的尾部送进旧 ASR 段；否则静音切割后 Host 无法撤回尾部。
     const uploadLimit = vadSegmentation && vadReady
@@ -493,7 +519,7 @@ export function createAsrEngine(config: AsrConfig, sessionId: string): AsrEngine
     // P1-4：只传增量；已上传水位 uploadedSamples 在成功后推进。
     const from = uploadedSamples
     if (uploadLimit - from <= 0) return
-    const samples = sliceSince(from).subarray(0, uploadLimit - from)
+    const samples = sliceSince(from, uploadLimit - from)
     const epoch = segmentEpoch
     partialInFlight = true
     try {
@@ -515,6 +541,11 @@ export function createAsrEngine(config: AsrConfig, sessionId: string): AsrEngine
         if (state !== 'wake') setState('loading-model')
         const retry = await new Promise<Response>((resolve) => {
           setTimeout(async () => {
+            // 会话已停止或段已切换：不得再发旧载荷，更不能触发会话恢复。
+            if (!active || epoch !== segmentEpoch) {
+              resolve(new Response(null, { status: 503 }))
+              return
+            }
             try {
               const r2 = await fetch(asrUrl(false, from, epoch), {
                 method: 'POST',
@@ -539,24 +570,31 @@ export function createAsrEngine(config: AsrConfig, sessionId: string): AsrEngine
       }
       // 403 会话过期：host 端活跃会话已变更（如被抢占/让出），尝试恢复后重试一次。
       if (res.status === 403 && config.onSessionExpired) {
+        if (!active || epoch !== segmentEpoch) return
         const recovered = await config.onSessionExpired()
-        if (recovered && epoch === segmentEpoch) {
+        if (recovered && active && epoch === segmentEpoch) {
           // I2 修复：re-enter 已 asr.reset 清空 host 流（fed=0），旧增量水位作废——
           // 从 0 全量重发本段（段仍在本地内存），否则 host 只收到尾巴、定稿缺前半句。
           uploadedSamples = 0
-          const recoveredSamples = sliceSince(0)
+          const recoveredTotal = chunkSamples(segment)
           const recoveredLimit = vadSegmentation && vadReady
-            ? Math.max(0, Math.min(recoveredSamples.length, detectAckSamples - segmentStartSample))
-            : recoveredSamples.length
+            ? Math.max(0, Math.min(recoveredTotal, detectAckSamples - segmentStartSample))
+            : recoveredTotal
+          const recoveredSamples = sliceChunks(segment, 0, recoveredLimit)
           try {
             res = await fetch(asrUrl(false, 0, epoch), {
               method: 'POST',
               headers: { 'content-type': 'application/octet-stream' },
-              body: recoveredSamples.subarray(0, recoveredLimit).buffer as ArrayBuffer,
+              body: recoveredSamples.buffer as ArrayBuffer,
               signal: AbortSignal.timeout(5000), // I1：恢复重发同样要超时（挂起不 reject 会锁死 partialInFlight）
             })
           } catch {
             // 重试失败：静默（下轮 partial 自动覆盖）
+          }
+          if (epoch !== segmentEpoch) return
+          if (res.status === 202) {
+            if (active && state !== 'wake' && !inFlush) setState('loading-model')
+            return
           }
         }
       }
@@ -651,6 +689,7 @@ export function createAsrEngine(config: AsrConfig, sessionId: string): AsrEngine
 
   /** 将一次已确认的 VAD 窗口映射到会议分段；requestEndSample 是该窗口的全局末尾。 */
   const applyMeetingVad = (speech: boolean, requestEndSample: number, requestSamples: number): void => {
+    if (inFlush) return
     vadReady = true
     vadFallbackNotified = false
     detectAckSamples = Math.max(detectAckSamples, requestEndSample)
@@ -691,7 +730,7 @@ export function createAsrEngine(config: AsrConfig, sessionId: string): AsrEngine
    * 会议连续 VAD 与播放期打断共用 vadOnly 上行；检测失败时会议由 RMS 兜底。
    */
   const requestDetect = async (): Promise<void> => {
-    if (detectInFlight) return
+    if (inFlush || detectInFlight) return
     // 会议积压超界时先落 RMS，绝不把“未检测”误当“静音”。
     let total = chunkSamples(detectChunks)
     const MAX_DETECT_PENDING = (vadSegmentation ? 2 : 1) * SAMPLE_RATE
@@ -724,7 +763,7 @@ export function createAsrEngine(config: AsrConfig, sessionId: string): AsrEngine
       })
       rttMs = Date.now() - sentAt
       // 连续会议 VAD 跨 ASR epoch 存活；stop/start/discard 才推进 detectGeneration。
-      if (gen !== detectGeneration || (!vadSegmentation && epoch !== segmentEpoch)) return
+      if (inFlush || gen !== detectGeneration || (!vadSegmentation && epoch !== segmentEpoch)) return
       if (!res.ok) {
         markVadUnavailable(`HTTP ${res.status}`)
         if (++detectFailStreak >= 3) emit(noticeListeners, 'detectFail')
@@ -833,12 +872,12 @@ export function createAsrEngine(config: AsrConfig, sessionId: string): AsrEngine
    *  force=true：绕过播放门（仅用于「播放前开着的真人声段在播放开始后收口」——
    *  段内全是播放前语音，无回声风险；见 handleAudio 播放门分支）。 */
   /** cutSamples 仅用于 VAD：提交已确认头部，未确认尾部转入下一段 prePad。 */
-  const finalizeSegment = (force = false, cutSamples?: number): void => {
-    if (segment.length === 0) return
+  const finalizeSegment = (force = false, cutSamples?: number): Promise<void> => {
+    if (segment.length === 0) return Promise.resolve()
     // 根治自聊：AI 朗读中的 finalize（由 VAD/上限/强制非 hold 触发）一律丢弃，
     // 防「TTS→回声→入段→autoSend」路径下的绕后发送。hold 松手（forcePending）明确
     // 发送意图放行；wake 分支本就不调用 finalize（滚窗重置），无需额外判。
-    if (config.isPlaying?.() && !forcePending && !force) return
+    if (config.isPlaying?.() && !forcePending && !force) return Promise.resolve()
     // P1-5：强制发送 / 段长上限 / hold 松手等无静音过渡的端点路径，
     // 端点判句到点即「说完」时刻（无静音等待段）。
     if (utteranceEndAt === null) {
@@ -853,7 +892,7 @@ export function createAsrEngine(config: AsrConfig, sessionId: string): AsrEngine
     const requestedCut = cutSamples === undefined ? totalSamples : Math.max(0, Math.min(totalSamples, Math.floor(cutSamples)))
     // 若 RMS 故障回退期间已上传更多音频，切割不得倒退到 Host 已接收的位置之前。
     const cut = Math.max(requestedCut, Math.min(uploadedSamples, totalSamples))
-    if (cut === 0) return
+    if (cut === 0) return Promise.resolve()
     const parts = splitChunks(segment, cut)
     const recoverySegment = parts.head
     const retainedTail = vadSegmentation ? parts.tail : []
@@ -897,13 +936,17 @@ export function createAsrEngine(config: AsrConfig, sessionId: string): AsrEngine
     prePad = retainedTail
     if (prePad.length > 0) trimPrePad()
     setState('transcribing')
-    void (async () => {
+    const task = (async () => {
       emitTelemetry('submitted') // P1-5：定稿上传发起
       // 有界重试：host 已幂等（重复 final 返回缓存文本），瞬时失败（网络异常/5xx/非 JSON）
       // 重试最多 3 次；期间段被弃（世代变化）即停止。根治「单次瞬时失败丢整句」。
       const MAX_FINAL_ATTEMPTS = 3
       const restoreState = (): void => setState(active ? (speechActive || holdActive ? 'speech' : (wakeEnabled ? 'wake' : 'listening')) : 'idle')
       for (let attempt = 0; attempt < MAX_FINAL_ATTEMPTS; attempt++) {
+        if (discardGen !== discardSnapshot) {
+          settle(null)
+          return
+        }
         if (attempt > 0) {
           // 段已弃（弃段令牌推进）→ 停止重试；仅「后来者的定稿」推进段纪元**不算**弃段。
           if (discardGen !== discardSnapshot) {
@@ -911,6 +954,10 @@ export function createAsrEngine(config: AsrConfig, sessionId: string): AsrEngine
             return
           }
           await new Promise((r) => setTimeout(r, 500 * attempt))
+          if (discardGen !== discardSnapshot) {
+            settle(null)
+            return
+          }
         }
         // 首次用增量尾巴（正常路径）；重试改用全量：host 按 seg.fed 去重幂等，且覆盖
         // 「403 恢复已 reset host 流，但恢复后的全量重发又失败」→ 尾巴重试会缺前半句。
@@ -927,7 +974,11 @@ export function createAsrEngine(config: AsrConfig, sessionId: string): AsrEngine
         } catch {
           // M6：fetch 失败不在此 restore——保持 'transcribing'，重试间隙不闪变
           // （原每 attempt restore 会让状态条在 transcribing↔speech/wake 反复跳）。
-          if (attempt === MAX_FINAL_ATTEMPTS - 1) console.warn('[dsh-voice-mode] finalize fetch failed (retries exhausted)')
+          if (discardGen !== discardSnapshot) {
+            settle(null)
+            return
+          }
+          if (attempt === MAX_FINAL_ATTEMPTS - 1) console.warn('[dsh-meetscribe] finalize fetch failed (retries exhausted)')
           continue
         }
         if (res.status === 202) {
@@ -950,11 +1001,19 @@ export function createAsrEngine(config: AsrConfig, sessionId: string): AsrEngine
         }
         // 5s 重试后模型仍加载（202 持久）：外层继续重试（有界 3 次），而非 return 静默丢句。
         if (res.status === 202) {
-          if (attempt === MAX_FINAL_ATTEMPTS - 1) console.warn('[dsh-voice-mode] finalize model-load timeout (retries exhausted)')
+          if (discardGen !== discardSnapshot) {
+            settle(null)
+            return
+          }
+          if (attempt === MAX_FINAL_ATTEMPTS - 1) console.warn('[dsh-meetscribe] finalize model-load timeout (retries exhausted)')
           continue
         }
         // 403 会话过期：host 端活跃会话已变更（如被抢占/让出），尝试恢复后重试一次。
         if (res.status === 403 && config.onSessionExpired) {
+          if (discardGen !== discardSnapshot) {
+            settle(null)
+            return
+          }
           // M1（2026-10-23 返工）：onSessionExpired（client 侧 bus.enter → /toggle fetch）
           // 无自超时——它一旦悬挂，本 async 永不落定 → 该序号永不 settle → 保序游标
           // nextEmitSeq 永久卡住 → 之后所有定稿静默丢失（pendingFinals 无界增长）。
@@ -985,11 +1044,22 @@ export function createAsrEngine(config: AsrConfig, sessionId: string): AsrEngine
               // 重试失败：静默（本循环下一轮重试）
             }
           }
+          if (discardGen !== discardSnapshot) {
+            settle(null)
+            return
+          }
+          // Recovery can itself return 202 while the local model is still loading;
+          // fall into the next bounded attempt instead of treating an empty body as success.
+          if (res.status === 202) continue
         }
         // M6：重试期间保持 'transcribing'（不在此 restore）；结果落定才统一 restore
         // ——下方「成功」一处（epoch 校验后）与「耗尽」一处（emitError 前）。
         if (!res.ok) {
-          if (attempt === MAX_FINAL_ATTEMPTS - 1) console.warn('[dsh-voice-mode] finalize 5xx (retries exhausted)')
+          if (discardGen !== discardSnapshot) {
+            settle(null)
+            return
+          }
+          if (attempt === MAX_FINAL_ATTEMPTS - 1) console.warn('[dsh-meetscribe] finalize 5xx (retries exhausted)')
           continue
         }
         // 容错：网关/宿主偶发 5xx 或响应非 JSON 时，不打断状态机也不误报——重试。
@@ -997,7 +1067,11 @@ export function createAsrEngine(config: AsrConfig, sessionId: string): AsrEngine
         try {
           out = (await res.json()) as { text?: string }
         } catch {
-          if (attempt === MAX_FINAL_ATTEMPTS - 1) console.warn('[dsh-voice-mode] finalize response is not JSON (retries exhausted)')
+          if (discardGen !== discardSnapshot) {
+            settle(null)
+            return
+          }
+          if (attempt === MAX_FINAL_ATTEMPTS - 1) console.warn('[dsh-meetscribe] finalize response is not JSON (retries exhausted)')
           continue
         }
         // 校验本段是否被弃（弃段令牌）：仅当定稿期间发生真正的弃段（clearWakeSegment /
@@ -1019,6 +1093,7 @@ export function createAsrEngine(config: AsrConfig, sessionId: string): AsrEngine
         if (myRound === telemetryRound) emitTelemetry('final-ready')
         // M1：定稿成功即段边界，重置连败计数（防跨段累积把下一段首次失败凑成 3 次误提示）。
         resetFailStreaks()
+        lastErrorMessage = ''
         // M6：状态只在「结果落定」（成功/耗尽）时统一 restore——原每 attempt 都调，
         // 3 次重试间隙状态在 transcribing↔speech/wake/listening 反复闪变（状态条抖动）。
         restoreState()
@@ -1064,17 +1139,28 @@ export function createAsrEngine(config: AsrConfig, sessionId: string): AsrEngine
         }
         return
       }
+      if (discardGen !== discardSnapshot) {
+        settle(null)
+        return
+      }
       // 3 次重试耗尽仍失败：触发 onError → 状态条「识别失败，请重试」（防静默丢句）。
       // M6：耗尽同属「结果落定」——统一 restore 一次（重试间隙一直是 transcribing）。
       console.warn(`[dsh-meetscribe] final failed after ${MAX_FINAL_ATTEMPTS} attempts (seq=${mySeq}, audioMs=${Math.round(finalDurationMs)})`)
       restoreState()
       settle(null) // 重试耗尽：不得 emit（落定该序号，避免保序游标被卡）
-      emitError('recognitionFail')
+      lastErrorMessage = '语音识别失败，请检查本地模型是否就绪后重试'
+      emitError(lastErrorMessage)
     })().catch((err) => {
       // 兜底：意外异常不得让该序号永久悬空——否则后续定稿被保序游标永久卡住（静默丢句）。
-      console.warn(`[dsh-voice-mode] finalize unexpected error (seq=${mySeq}, settled as no-emit)`, err)
+      console.warn(`[dsh-meetscribe] finalize unexpected error (seq=${mySeq}, settled as no-emit)`, err)
       settle(null)
     })
+    pendingFinalizations.set(task, discardSnapshot)
+    void task.then(
+      () => { pendingFinalizations.delete(task) },
+      () => { pendingFinalizations.delete(task) },
+    )
+    return task
   }
 
   /** A2.5 回声门控：播放期残差 RMS 与回声地板（纯回声残差水平），自动打断区分人声与回声。 */
@@ -1476,7 +1562,7 @@ export function createAsrEngine(config: AsrConfig, sessionId: string): AsrEngine
     // track.getSettings() 是唯一可见信号；false 时外放回声几乎必然漏进 → 自打断。
     const aecOn = stream.getAudioTracks()[0]?.getSettings().echoCancellation === true
     if (!aecOn) {
-      console.warn('[dsh-voice-mode] native browser echoCancellation is not in effect (speakers may self-interrupt); use headphones or manual barge-in')
+      console.warn('[dsh-meetscribe] native browser echoCancellation is not in effect (speakers may self-interrupt); use headphones or manual barge-in')
     }
     // 批 7O（ADR-0006）第一级自动探测：detect 模式根据原生 AEC 实际状态落运行时打断方式。
     //   false → manual（不自打断，配合状态条提示）；true → auto。auto/manual 显式取值不探测。
@@ -1640,6 +1726,9 @@ export function createAsrEngine(config: AsrConfig, sessionId: string): AsrEngine
     get state() {
       return state
     },
+    get lastErrorMessage() {
+      return lastErrorMessage
+    },
     get holding() {
       return holdActive
     },
@@ -1716,7 +1805,7 @@ export function createAsrEngine(config: AsrConfig, sessionId: string): AsrEngine
         throw error
       }
     },
-    async stop() {
+    async stop(options?: { finalize?: boolean }) {
       // Fix8：即使 active=false（授权挂起中被抢占）也要标记取消，让授权返回后释放。
       stopRequested = true
       // I2：递增启动序号作废在途启动。此前 wasActive=false 时早返不递增——stop()
@@ -1737,7 +1826,40 @@ export function createAsrEngine(config: AsrConfig, sessionId: string): AsrEngine
         setState('idle')
         return
       }
-      await stopRecorder()
+      // Pause/finish must persist the sentence currently being spoken AND any final
+      // that VAD/rollover already started (which cleared `segment` synchronously).
+      // Wait for those requests before resolving so the controller does not reset the
+      // Host generation and turn their results into 409s. finalize:false (clear/delete)
+      // deliberately discards in-flight work.
+      const finalize = options?.finalize !== false
+      const shouldFlush = wasActive && finalize && !inFlush &&
+        segment.length > 0 && (speechActive || speechMs >= MIN_SPEECH_MS)
+      const inFlight = finalize
+        ? [...pendingFinalizations].filter(([, snapshot]) => snapshot === discardGen).map(([pending]) => pending)
+        : []
+      const flush = shouldFlush ? finalizeSegment(true) : null
+      const waits = [...new Set([...inFlight, ...(flush ? [flush] : [])])]
+      const stopping = stopRecorder()
+      if (waits.length > 0) {
+        let timedOut = false
+        await new Promise<void>((resolve) => {
+          let settled = false
+          const finish = (): void => {
+            if (settled) return
+            settled = true
+            clearTimeout(timer)
+            resolve()
+          }
+          const timer = setTimeout(() => { timedOut = true; finish() }, FLUSH_TIMEOUT_MS)
+          ;(timer as unknown as { unref?: () => void }).unref?.()
+          Promise.allSettled(waits).then(finish, finish)
+        })
+        if (timedOut) {
+          console.warn('[dsh-meetscribe] stop() timed out waiting for final transcription; last utterance may be unconfirmed')
+          emit(noticeListeners, 'flushTimeout')
+        }
+      }
+      await stopping
       // 收尾期间发生过新 start（startSeq 已推进）→ 新会话自管状态，不踩。
       if (startSeq === myStopSeq) setState('idle')
     },
