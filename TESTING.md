@@ -4,7 +4,7 @@
 目标宿主：DeepSeek Harness Desktop（`engines.dsh`: `>=0.2.2-rc.5 <0.4.0-0`；模型目录支持 0.3 `modelController.catalog()` 并兼容 0.2.2 `sessionController.modelCatalog()`；本轮补充 DSH 0.3 快捷键、右侧栏、工作区交接与 OfficeKit 错误码适配）
 平台：Windows 10/11 x64 为主要验证平台，另提供非 Windows 数据目录回退；DSH 0.3 宿主自身需要 Node `^24.22.3 || >=26.13.1`（打包 Desktop 自带运行时），本插件源码构建仍为 Node 22+
 
-本文件区分**本轮自动化测试**、**历史真实链路验证**和**尚未验证的运行边界**，避免把组件样例或 mock 转换当成真实桌面/模型验证。
+本文件区分**本轮自动化测试**、**真实 Desktop 安装与加载验证**、**历史真实链路验证**和**尚未验证的运行边界**，避免把组件样例或 mock 转换当成真实桌面/模型验证。
 
 ## 1. 本轮自动化结果（v2.0.0）
 
@@ -52,6 +52,12 @@ npm pack --dry-run      通过（36 个文件，包体约 1.8 MB，解压后约 
 - `docs/samples/meeting-minutes-sample.docx` 与 `.json` 由 `npm run sample:word` 使用明确标记的合成会议数据生成；JSON 包含当前 schema 的 `notes` 字段。`docs/images/word-sample/page-*.png` 是此前导出的 4 页视觉参考图，本轮未重新用桌面 Office 导出。
 - 本轮 `npm pack --dry-run` 通过：共 36 个文件、包体约 1.8 MB（解压后约 3.4 MB），仅包含 `package.json` 的 `files` 白名单（`lib/`、`native/`、`docs/`、配置、说明文档与许可），不含模型缓存、会议 JSON、输出目录、测试 artifacts 或个人路径；发布前请重新执行确认。
 
+### 1.4 真实 DSH 0.3 Desktop 安装与加载验证（2026-12-19）
+
+- 使用 DeepSeek Harness Desktop 0.3.0-rc.4 自带运行时 CLI 执行 `dsh plugin --profile desktop add .`；安装前完全退出 Desktop。安装后 profile 中 `dsh-meetscribe` 以本地 link 指向当前仓库并更新为 2.0.0，`engines.dsh` 兼容性预检通过，bundle 保持启用，其余直接依赖仍可解析。
+- 重新启动 Desktop 后，会话输入区的 MeetScribe 入口正常渲染；点击后浮窗对话框显示会议记录面板与“在右侧栏打开”入口；点击“在右侧栏打开”后浮窗关闭，右侧栏出现“会议记录”标签并渲染 MeetScribe 面板；收起右侧栏后原界面恢复。
+- 上述验证覆盖安装、启动加载以及浮窗/右侧栏宿主渲染；未在真实 Desktop 中执行录音、生成纪要、文档预览、快捷键分发或发送对话草稿，这些能力仍由自动化契约/合成测试覆盖并在下方列为未验证边界。
+
 ## 2. 连续集成
 
 `.github/workflows/ci.yml` 在 `windows-latest` 上对 Node 22 和 24 运行：
@@ -86,8 +92,8 @@ node scripts/smoke-harness-asr.mjs http://127.0.0.1:<host-port> <sample.wav>
 
 ## 4. 尚未验证与限制
 
-- **本轮未在真实 Harness Desktop 进程中加载插件并进行 GUI 端到端操作**：Host HTTP 集成测试使用真实 `http.createServer` 与 mock 服务，UI 验证使用 Playwright 合成 gallery；二者不能替代真实 Electron/WebView 桌面点击、重启、真实 Host `auth: 'required'` 认证中间件与真实 Host 服务注入。
-- **DSH 0.3 适配验证边界**：快捷键默认值/冲突检查、右侧栏页签与导览定义、无会话打开提示、工作区草稿交接和 OfficeKit 错误码映射已对照官方 0.3.0-rc.4 包完成静态核对，并由 `dsh-integration.test.mjs`、`templates.test.mjs`、`http-api.test.mjs` 与类型检查覆盖；**尚未在真实 DSH 0.3 Desktop/CLI 中运行端到端验证**（当前开发环境 Node 版本不满足 0.3 CLI 引擎要求，且未驱动桌面应用），真实快捷键分发、右侧栏宿主渲染、真实工作区 RPC 和真实 `officeKit.convert()` 仍需在目标环境验收。
+- **真实桌面录制与生成链路未在本轮桌面端验证**：Host HTTP 集成测试使用真实 `http.createServer` 与 mock 服务，UI 验证使用 Playwright 合成 gallery；本轮另在真实 DSH 0.3.0-rc.4 Desktop 中完成安装、启动加载、浮窗入口与右侧栏面板渲染验证（见 1.4），但未在桌面端执行录音/麦克风、模型生成、Office 预览转换、快捷键分发或工作区草稿交接的端到端操作，真实 Host `auth: 'required'` 认证中间件与真实 Host 服务注入也仍以自动化测试为准。
+- **DSH 0.3 适配验证边界**：快捷键默认值/冲突检查、右侧栏页签与导览定义、无会话打开提示、工作区草稿交接和 OfficeKit 错误码映射已对照官方 0.3.0-rc.4 包完成静态核对，并由 `dsh-integration.test.mjs`、`templates.test.mjs`、`http-api.test.mjs` 与类型检查覆盖；真实 Desktop 已验证安装、启动加载及浮窗/右侧栏宿主渲染（见 1.4）。真实快捷键分发、工作区 RPC 和真实 `officeKit.convert()` 仍需在目标环境验收。
 - **本轮未执行 2.0.0 的真实模型下载、取消下载和原生推理**：下载超时/取消/校验、模型加载失败与替换重载均由 mock fetcher/loader 覆盖；真实 `verify:models`、真实 WAV 转写与真实 VAD/声纹仍需联网环境验证。
 - **未验证的真实桌面能力**：DSH `officeKit.convert()` 真实 PDF 转换与内置 PDF 查看器、自定义模板在真实企业 Word 文件上的兼容性、真实 Windows 全局热键助手与 `MEETSCRIBE_DISABLE_HOTKEY`、系统默认麦克风采集与真实声波、PowerShell 重新构建热键助手。
 - **Office 渲染兼容性**：合成样张此前导出为 4 页 PDF 并人工目视检查；本轮只运行结构与合并测试，未重新导出。WPS、LibreOffice、复杂页眉页脚和任意第三方模板未做通用保证。

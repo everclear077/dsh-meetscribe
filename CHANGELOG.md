@@ -11,7 +11,7 @@
 
 ### Changed
 
-- 文档同步 DSH 0.3 适配：注明 DSH 0.3 宿主 Node 要求（`^24.22.3 || >=26.13.1`，打包 Desktop 自带运行时）、桌面/Web 快捷键差异、右侧栏会议面板入口、OfficeKit 错误语义，以及真实桌面端尚未端到端验证的边界。
+- 文档同步 DSH 0.3 适配：注明 DSH 0.3 宿主 Node 要求（`^24.22.3 || >=26.13.1`，打包 Desktop 自带运行时）、桌面/Web 快捷键差异、右侧栏会议面板入口、OfficeKit 错误语义，以及真实 Desktop 已验证范围与未验证边界。
 - `package.json` 的 `dsh.client.inject` 补充 `@deepseek-ai/dsh-client-ui-sidebar` 与 `@deepseek-ai/dsh-client-ui-renderer`；`meeting-controller.ts` 的 `conversationHandoff` 支持异步回调并新增 `showError()`；浮窗顶部新增“在右侧栏打开”按钮，`components.tsx` 新增 `sidebar` 图标。
 
 ### Fixed
@@ -26,7 +26,8 @@
 
 - `npm run typecheck` 通过；`npm test` **107/107 通过**（13 个测试文件）；`npm run build`、`npm run sample:ui`（组件交互断言含浮窗右侧栏入口与 360px 窄屏头部布局、12 张截图重新生成）通过；`npm pack --dry-run` 通过（36 个文件，包体约 1.8 MB，解压后约 3.4 MB）；文档相对链接与脱敏扫描通过。
 - 已对照官方 `@deepseek-ai/dsh@0.3.0-rc.4` 包核对快捷键注册校验与内置默认键位、右侧栏页签/导览与 `openTab` 行为、`workspaces` 服务与 `startSession` 草稿逻辑、`OfficeKitError` 错误码及 `dsh.client` manifest 字段。
-- 未在真实 DSH 0.3 Desktop 中执行端到端 GUI 验证（当前开发环境 Node 版本不满足 0.3 CLI 引擎要求）；真实快捷键分发、右侧栏宿主渲染、工作区 RPC 和真实 OfficeKit 转换仍需在目标环境验收，详见 [TESTING.md](TESTING.md)。
+- 已在 DSH 0.3.0-rc.4 Desktop 中通过自带运行时 CLI 以本地 link 安装 2.0.0：兼容性预检通过，重启后 MeetScribe 入口渲染、浮窗打开、点击“在右侧栏打开”关闭浮窗并在右侧栏显示“会议记录”面板、收起右侧栏恢复界面均验证通过。
+- 真实 Desktop 端到端验证边界：未在桌面端执行录音/麦克风、模型生成、Office 预览转换、快捷键分发或工作区草稿交接；这些能力由契约测试与合成测试覆盖，仍需在目标环境验收，详见 [TESTING.md](TESTING.md)。
 
 ## [2.0.0] - 2026-12-19
 

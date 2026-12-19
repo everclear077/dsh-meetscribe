@@ -159,7 +159,7 @@ dsh plugin --profile desktop add .
 - **仅默认麦克风**：不提供应用内设备选择，更换设备需先修改系统默认输入设备。
 - **不支持系统声音或混合采集**：当前界面没有该入口；旧 `getDisplayMedia` 路径在 Harness 0.2.2-rc.5 中返回 `Permission denied`。
 - **热键与右侧栏入口范围**：Windows 全局热键助手固定 Ctrl+E，若被其他软件占用，错误会写入 `%LOCALAPPDATA%\dsh-meetscribe-hotkey-error.log`，设置页显示辅助组件状态。应用内快捷键在桌面端默认 Ctrl+E、Web 端默认 Ctrl+Shift+,（macOS ⌘⇧,），可在 DSH 快捷键设置中调整；Web 端受 DSH 浏览器允许组合限制，插件不提供独立改键界面。右侧栏会议面板只在当前有显示中会话时可打开。
-- **DSH 0.3 验证边界**：本仓库已按官方 0.3.0-rc.4 包完成快捷键、插槽、右侧栏、工作区交接与 OfficeKit 错误码适配，并通过类型检查、契约测试与合成 Host 测试；尚未在真实 DSH 0.3 Desktop 中完成端到端 GUI 验证，详见 [TESTING.md](TESTING.md)。
+- **DSH 0.3 验证边界**：本仓库已按官方 0.3.0-rc.4 包完成快捷键、插槽、右侧栏、工作区交接与 OfficeKit 错误码适配，并通过类型检查、契约测试与合成 Host 测试；已在 DSH 0.3.0-rc.4 Desktop 中完成安装、启动加载、浮窗入口与右侧栏“会议记录”面板渲染验证。录音、模型生成、Office 预览转换、快捷键分发与工作区草稿交接尚未在真实 Desktop 中做端到端验证，详见 [TESTING.md](TESTING.md)。
 - **长会议未做层级总结**：特别长的会议可能受所选 LLM 上下文长度限制。
 
 完整自动化测试结果和未验证的运行边界见 [TESTING.md](TESTING.md)。
